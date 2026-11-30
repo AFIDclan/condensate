@@ -1,5 +1,6 @@
 import { FormEvent, useState } from "react";
 import { api, errorMessage } from "../api";
+import { TitleBar } from "../titlebar";
 import { Wordmark } from "../App";
 
 const DEFAULT_SERVER = "https://oort-cloud.tail4b4a9d.ts.net";
@@ -31,6 +32,7 @@ export default function Login({ server: initialServer, onDone }: { server: strin
 
   return (
     <div className="login">
+      <TitleBar />
       <form className="login-card" onSubmit={submit}>
         <Wordmark />
         <div className="segmented">

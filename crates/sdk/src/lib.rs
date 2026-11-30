@@ -1,6 +1,7 @@
 pub mod client;
 pub mod direct;
 pub mod feedback;
+pub mod git;
 pub mod launch;
 pub mod login_store;
 pub mod pull;

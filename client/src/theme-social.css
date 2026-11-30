@@ -2,7 +2,7 @@
 
 /* ---- top bar additions ---- */
 .tabs button { position: relative; }
-.tab-badge { position: absolute; top: -4px; right: -14px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--danger); color: #fff; font-family: "Inter Variable", sans-serif; font-size: 11px; font-weight: 800; letter-spacing: 0; display: inline-flex; align-items: center; justify-content: center; }
+.tab-badge { position: absolute; top: 9px; right: -14px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--danger); color: #fff; font-family: "Inter Variable", sans-serif; font-size: 11px; font-weight: 800; letter-spacing: 0; display: inline-flex; align-items: center; justify-content: center; }
 .me { display: flex; align-items: center; gap: 10px; padding: 4px 12px 4px 4px; border-radius: 999px; font-weight: 600; color: var(--soft); border: 1px solid transparent; }
 .me:hover, .me.on { background: var(--panel-2); border-color: var(--edge); color: var(--text); }
 .update-bar { display: flex; align-items: center; justify-content: center; gap: 16px; padding: 8px; background: #0d2a3a; color: #bfe9ff; font-weight: 600; border-bottom: 1px solid #1d4a63; }

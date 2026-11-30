@@ -56,6 +56,23 @@ The app can later route traffic over faster paths, such as direct connections be
 
 Lobbies also get **voice chat**, run by the app with no game code. Friends can also start a **voice room** from the Friends page: voice without a game, which keeps running while they play. The host can start a **feedback recording**: per-player voice transcripts (Whisper on the server) plus F12 screenshots, for the game's owner or their AI agent (`condensate feedback pull <game>`). See [docs/FEEDBACK.md](docs/FEEDBACK.md), including the one-time `deploy/install-whisper.sh` setup.
 
+## Source code (git)
+
+Each game has a private git repository on the server at `<server>/git/<game id>.git`, created the first time its owner uses it. Only the game's owner can read or push, whatever the game's visibility.
+
+```sh
+condensate git connect my-game     # in a repo: adds the remote `condensate` and sets up the login
+git push -u condensate HEAD
+condensate git clone my-game       # on another computer
+```
+
+**Studio → Source code** does the same with a folder picker.
+
+- **Login:** `connect` and `clone` tell git (in your global config, for this server only) to ask `condensate git credential`, which answers with the Condensate login. Without the CLI, git asks for your Condensate username and password. Publish tokens are refused.
+- **Large files:** Git LFS works with no extra setup (`git lfs track "*.png"`). File locking isn't supported.
+- **Speed:** git goes through the main address, not the direct one, whose certificate git wouldn't accept.
+- **Code:** `crates/server/src/git.rs` (checks the caller, then runs `git http-backend`; handles LFS itself) and `crates/sdk/src/git.rs`. `scripts/e2e.sh` tests it.
+
 ## Desktop client
 
 ```sh
@@ -88,8 +105,10 @@ On Linux, the .deb puts the `condensate` CLI in `/usr/bin`. The AppImage copies 
   - `condensate.db`
   - `chunks/` and `images/`
   - `downloads/` (public: installer and update feed)
+  - `repos/` and `lfs/` (games' git repositories and their large files)
   - `backups/`
 - **Nightly maintenance (04:30):** `condensate-maintenance.timer` snapshots the database into `backups/`, keeping 14, then deletes chunks and images that nothing references. Run it by hand with `sudo systemctl start condensate-maintenance`.
+  - The snapshots don't include `repos/`, `lfs/` or `chunks/`. Clones hold a repository's full history, but only the LFS files they have checked out.
 - **Network:** the server listens on `127.0.0.1:8470`. Public access comes through Tailscale Funnel; WebSockets work through it. This is the main address, which apps log in to.
 - **Direct address:** router port 7755 (TCP) is forwarded to oort, and the server serves the same API there over TLS. Downloads, uploads, the live connection and game traffic use it when it answers, and go through the main address otherwise. There's no domain, so the certificate is self-signed (`data/direct/`). The server advertises its fingerprint in `/api/v1/server`, which apps fetch over the main address, and they accept only that certificate. The server looks up its public IP every 10 minutes, so a new home IP is picked up automatically.
   - **Firewall:** Tailscale's rules drop connections from `100.64.0.0/10`, the range ISPs use for carrier-grade NAT, which includes oort's own ISP. `condensate-firewall.service` (installed by `deploy-server.sh`) puts an ACCEPT rule for 7755 in front of them at boot and whenever tailscaled starts.

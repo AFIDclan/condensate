@@ -134,7 +134,7 @@ pub async fn login(State(st): State<AppState>, Json(req): Json<LoginRequest>) ->
     // Verify against a dummy hash for unknown users so timing doesn't reveal which names exist.
     let (user_id, hash) = row.unwrap_or((
         -1,
-        "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$2ZwHQGMlSz5tLMUJnF4/yv8hEJ0yh0nNvHf9SrWkBys".into(),
+        auth::DUMMY_HASH.into(),
     ));
     let ok = auth::verify_password(req.password, hash).await;
     if !ok || user_id < 0 {

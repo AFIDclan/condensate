@@ -16,6 +16,7 @@ import Game from "./pages/Game";
 import Account from "./pages/Account";
 import Friends from "./pages/Friends";
 import Studio from "./pages/Studio";
+import { TitleBar, WindowControls } from "./titlebar";
 import { VoiceDock } from "./voice";
 
 export type Route =
@@ -57,6 +58,7 @@ export default function App() {
   if (offline && !forceLogin) {
     return (
       <div className="login">
+        <TitleBar />
         <div className="login-card">
           <Wordmark />
           <p className="dim">{offline}</p>
@@ -71,6 +73,7 @@ export default function App() {
   if (!session && !forceLogin) {
     return (
       <div className="center-fill">
+        <TitleBar />
         <Spinner />
       </div>
     );
@@ -104,7 +107,7 @@ export default function App() {
 
 export function Wordmark() {
   return (
-    <div className="wordmark">
+    <div className="wordmark" data-tauri-drag-region>
       <img src="/icon.svg" alt="" />
       Condensate
     </div>
@@ -130,6 +133,21 @@ function Shell({ session, onLogout, onUserChanged }: { session: Session; onLogou
 
   return (
     <div className="shell">
+      <header className="topbar" data-tauri-drag-region>
+        <Wordmark />
+        <nav className="tabs" data-tauri-drag-region>
+          {tab("library", "Library")}
+          {tab("store", "Store")}
+          {tab("friends", "Friends", friendBadge)}
+          {tab("studio", "Studio")}
+        </nav>
+        <div className="grow" data-tauri-drag-region />
+        <button className={`me ${section === "account" ? "on" : ""}`} onClick={() => setRoute({ page: "account" })} title="Account & settings">
+          <Avatar user={user} size={34} status={social.connected ? "online" : "offline"} />
+          <span>{user.display_name}</span>
+        </button>
+        <WindowControls />
+      </header>
       {update && (
         <div className="update-bar">
           Condensate {update} is ready.
@@ -138,20 +156,6 @@ function Shell({ session, onLogout, onUserChanged }: { session: Session; onLogou
           </button>
         </div>
       )}
-      <header className="topbar">
-        <Wordmark />
-        <nav className="tabs">
-          {tab("library", "Library")}
-          {tab("store", "Store")}
-          {tab("friends", "Friends", friendBadge)}
-          {tab("studio", "Studio")}
-        </nav>
-        <div className="grow" />
-        <button className={`me ${section === "account" ? "on" : ""}`} onClick={() => setRoute({ page: "account" })} title="Account & settings">
-          <Avatar user={user} size={34} status={social.connected ? "online" : "offline"} />
-          <span>{user.display_name}</span>
-        </button>
-      </header>
       <main className="content">
         {route.page === "library" && (
           <Library items={items} actions={actions} open={(slug) => setRoute({ page: "game", slug, from: "library" })} goStore={() => setRoute({ page: "store" })} />

@@ -4,6 +4,7 @@ mod db;
 mod direct;
 mod error;
 mod feedback;
+mod git;
 mod housekeeping;
 mod hub;
 mod play;
@@ -76,7 +77,7 @@ async fn main() -> Result<()> {
             let state = AppState::new(db, Storage::new(&config.data_dir)?, Arc::new(config.clone()), direct);
             let app = routes::router(state);
             if let Some(starter) = direct_starter {
-                starter.start(app.clone()).await?;
+                starter.start(app.clone().layer(axum::Extension(git::OverTls))).await?;
             }
             let listener = tokio::net::TcpListener::bind(config.bind).await?;
             tracing::info!("Condensate server listening on http://{}", config.bind);

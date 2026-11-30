@@ -297,6 +297,7 @@ export const api = {
   createToken: (name: string, game: string | null) => invoke<{ token: string; info: TokenInfo }>("create_token", { name, game }),
   revokeToken: (id: number) => invoke<void>("revoke_token", { id }),
   setLibraryDir: (path: string) => invoke<string>("set_library_dir", { path }),
+  gitConnect: (slug: string, dir: string) => invoke<string>("git_connect", { slug, dir }),
   voiceState: () => invoke<VoiceState>("voice_state"),
   voiceDevices: () => invoke<{ inputs: string[]; outputs: string[] }>("voice_devices"),
   voiceSettings: () => invoke<VoiceSettings>("voice_settings"),

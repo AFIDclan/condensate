@@ -66,6 +66,7 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(|| async { "Condensate server\n" }))
         .nest_service("/download", downloads)
         .route("/images/{id}", get(images::serve))
+        .nest("/git", crate::git::router())
         .nest("/api/v1", api)
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(TraceLayer::new_for_http())

@@ -18,6 +18,9 @@ pub const SESSION_TTL: i64 = 90 * 24 * 3600;
 pub const SESSION_PREFIX: &str = "cds_";
 pub const PUBLISH_PREFIX: &str = "cdp_";
 
+/// Checked when a login names an unknown user, so timing doesn't reveal which names exist.
+pub const DUMMY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$2ZwHQGMlSz5tLMUJnF4/yv8hEJ0yh0nNvHf9SrWkBys";
+
 pub async fn hash_password(password: String) -> anyhow::Result<String> {
     tokio::task::spawn_blocking(move || {
         let salt = SaltString::generate(&mut OsRng);

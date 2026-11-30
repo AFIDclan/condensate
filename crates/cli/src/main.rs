@@ -85,6 +85,9 @@ enum Command {
     /// Playtest feedback recordings: transcribed voice chat and players' screenshots
     #[command(subcommand)]
     Feedback(FeedbackCmd),
+    /// Keep a game's source on the Condensate server with git, using your Condensate login
+    #[command(subcommand)]
+    Git(GitCmd),
     /// Installer support: add or remove the CLI from your PATH
     #[command(hide = true, subcommand)]
     Setup(SetupCmd),
@@ -104,6 +107,25 @@ enum FeedbackCmd {
         #[arg(long, default_value = "feedback")]
         out: PathBuf,
     },
+}
+
+#[derive(Subcommand)]
+enum GitCmd {
+    /// Add the game's repository as a remote of the git repository in this folder
+    Connect {
+        game: String,
+        /// The repository's folder
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Remote name
+        #[arg(long, default_value = condensate_sdk::git::REMOTE)]
+        remote: String,
+    },
+    /// Clone a game's repository
+    Clone { game: String, dir: Option<PathBuf> },
+    /// git credential helper (git runs this; `connect` and `clone` set it up)
+    #[command(hide = true)]
+    Credential { operation: String },
 }
 
 #[derive(Subcommand)]
@@ -396,6 +418,7 @@ async fn run() -> Result<()> {
             }
             println!("{}", dir.join("transcript.md").display());
         }
+        Command::Git(cmd) => git_cmd(&ctx, cmd).await?,
         Command::Push(args) => push_cmd(&ctx, args).await?,
         Command::Pull { game, dir, platform, repair } => {
             let platform = platform
@@ -461,6 +484,45 @@ fn save_session(client: &Client, resp: &AuthResponse) -> Result<()> {
         token: Some(resp.token.clone()),
         username: Some(resp.user.username.clone()),
     })
+}
+
+async fn git_cmd(ctx: &Ctx, cmd: GitCmd) -> Result<()> {
+    use condensate_sdk::git;
+    match cmd {
+        GitCmd::Connect { game, dir, remote } => {
+            let client = ctx.client().await?;
+            client.game(&game).await?; // a typo is easier to understand now than at push time
+            let url = git::connect(&dir, client.server(), &game, &remote, &std::env::current_exe()?)?;
+            println!("Added the remote `{remote}`: {url}");
+            println!("Push with: git push -u {remote} HEAD");
+        }
+        GitCmd::Clone { game, dir } => {
+            let client = ctx.client().await?;
+            git::use_login(client.server(), &std::env::current_exe()?)?;
+            let mut cmd = std::process::Command::new("git");
+            cmd.arg("clone").arg(git::repo_url(client.server(), &game)).args(dir);
+            if !cmd.status().context("running git")?.success() {
+                bail!("git clone failed");
+            }
+        }
+        GitCmd::Credential { operation } => {
+            // Git sends what it needs on stdin, and takes silence as "ask someone else". `store`
+            // and `erase` are for helpers that keep their own copy.
+            if operation != "get" {
+                return Ok(());
+            }
+            let mut request = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut request)?;
+            let token = ctx.token_override.clone().or_else(|| ctx.login.token.clone());
+            if let (Some(server), Some(token)) = (ctx.server(None), token) {
+                if git::is_for_server(&request, &server) {
+                    println!("username={}", ctx.login.username.as_deref().unwrap_or("token"));
+                    println!("password={token}");
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn game_cmd(ctx: &Ctx, cmd: GameCmd) -> Result<()> {

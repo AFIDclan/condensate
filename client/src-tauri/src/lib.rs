@@ -80,6 +80,7 @@ pub fn run() {
             commands::create_token,
             commands::revoke_token,
             commands::set_library_dir,
+            commands::git_connect,
             commands::voice_state,
             commands::voice_devices,
             commands::voice_settings,

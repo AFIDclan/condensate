@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end smoke test: throwaway server, register, push, pull, incremental update, repair.
+# End-to-end smoke test: throwaway server, register, push, pull, incremental update, repair, git.
 # Run from the repo root on Linux after `cargo build`.
 set -euo pipefail
 
@@ -102,6 +102,70 @@ api "$BOB" GET /conversations | grep -q '"unread":0' || { echo "FAIL: read recei
 api "$BOB" GET /messages/alice | grep -q 'want to play demo' || { echo "FAIL: history"; exit 1; }
 api "$BOB" POST /games/demo/playtime -d '{"seconds":600}' >/dev/null
 api "$BOB" GET "/library?platform=linux-x64" | grep -q '"playtime_seconds":600' || { echo "FAIL: playtime"; exit 1; }
+
+echo "== git"
+export GIT_CONFIG_GLOBAL="$WORK/gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+git config --global user.name Alice; git config --global user.email alice@example.com
+git config --global credential.helper '!echo username=wrong; echo password=wrong; :' # must not be asked
+fail() { echo "FAIL: $*"; exit 1; }
+SRC="$WORK/src"
+git init -q -b trunk "$SRC"
+echo "extends Node" >"$SRC/main.gd"; head -c 20000000 /dev/urandom >"$SRC/art.bin"
+git -C "$SRC" add -A; git -C "$SRC" commit -qm "First"
+if cs git connect no-such-game --dir "$SRC" 2>/dev/null; then fail "connected to a game that doesn't exist"; fi
+if cs git connect demo --dir "$WORK/build" 2>/dev/null; then fail "connected a folder that isn't a repository"; fi
+cs git connect demo --dir "$SRC"
+cs git connect demo --dir "$SRC" >/dev/null # again: no duplicates
+[ "$(git config --global --get-all "credential.$CONDENSATE_SERVER.helper" | wc -l)" = 2 ] || fail "the helper was added twice"
+git -C "$SRC" push -q -u condensate HEAD # over 1 MB, so sent chunked
+echo "# two" >>"$SRC/main.gd"; git -C "$SRC" commit -qam "Second"; git -C "$SRC" push -q
+(cd "$WORK" && cs git clone demo clone 2>/dev/null)
+cmp "$SRC/art.bin" "$WORK/clone/art.bin"; cmp "$SRC/main.gd" "$WORK/clone/main.gd" # HEAD follows the pushed branch
+git -C "$WORK/clone" fetch -q && git -C "$WORK/clone" fsck 2>/dev/null
+URL="$CONDENSATE_SERVER/git/demo.git"
+code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+expect() { local want=$1; shift; local got; got=$(code "$@"); [ "$got" = "$want" ] || fail "expected $want, got $got: ${*: -1}"; }
+REFS="$URL/info/refs?service=git-receive-pack"
+expect 401 "$REFS"
+expect 401 -u alice:wrong "$REFS"
+expect 401 -u nobody:wrong "$REFS"
+expect 401 -u "alice:cds_0000" "$REFS"
+expect 200 -u "alice:$CONDENSATE_PASSWORD" "$REFS"
+expect 200 -u "alice:$ALICE" "$REFS"
+expect 200 -u "alice:$ALICE" "$CONDENSATE_SERVER/git/demo/info/refs?service=git-upload-pack"
+expect 403 -u "bob:$BOB" "$REFS"
+expect 403 -u "bob:$BOB" "$URL/info/refs?service=git-upload-pack"
+expect 403 -u "x:$TOKEN" "$REFS"
+expect 404 -u "alice:$ALICE" "$CONDENSATE_SERVER/git/nope.git/info/refs?service=git-upload-pack"
+expect 404 -u "alice:$ALICE" "$CONDENSATE_SERVER/git/..%2Frepos%2Fdemo.git/info/refs?service=git-upload-pack"
+expect 403 -u "alice:$ALICE" "$URL/info/refs"
+expect 404 -u "alice:$ALICE" "$URL/config"
+expect 404 -u "alice:$ALICE" "$URL/HEAD"
+api "$ALICE" PATCH /games/demo -d '{"visibility":"private"}' >/dev/null
+expect 404 -u "bob:$BOB" "$REFS"
+api "$ALICE" PATCH /games/demo -d '{"visibility":"public"}' >/dev/null
+GOT=$(printf 'protocol=http\nhost=127.0.0.1:%s\n\n' "$PORT" | cs git credential get); echo "$GOT" | grep -q "password=$ALICE" || fail "no credentials for its server"
+GOT=$(printf 'protocol=https\nhost=evil.example\n\n' | cs git credential get); [ -z "$GOT" ] || fail "gave the login to another host"
+
+echo "== git lfs"
+head -c 3000000 /dev/urandom >"$WORK/big.bin"; OID=$(sha256sum "$WORK/big.bin" | cut -d' ' -f1)
+batch() { curl -s -u "$1" -H 'Content-Type: application/vnd.git-lfs+json' -d "{\"operation\":\"$2\",\"objects\":[{\"oid\":\"$OID\",\"size\":3000000}]}" "$URL/info/lfs/objects/batch"; }
+batch "alice:$ALICE" download | grep -q '"code":404' || fail "an object that isn't there"
+HREF=$(batch "alice:$ALICE" upload | python3 -c 'import sys,json; print(json.load(sys.stdin)["objects"][0]["actions"]["upload"]["href"])')
+[ "$HREF" = "$URL/info/lfs/objects/$OID" ] || fail "upload link: $HREF"
+expect 401 -T "$WORK/big.bin" "$HREF"
+expect 403 -u "bob:$BOB" -T "$WORK/big.bin" "$HREF"
+expect 422 -u "alice:$ALICE" -T "$SRC/main.gd" "$HREF"
+expect 200 -u "alice:$CONDENSATE_PASSWORD" -T "$WORK/big.bin" "$HREF"
+[ -z "$(ls -A "$WORK/server/tmp")" ] || fail "left temporary files behind"
+batch "alice:$ALICE" upload | grep -q '"actions"' && fail "asked for an object it already has"
+batch "alice:$ALICE" download | grep -q '"download"' || fail "no download link"
+curl -sf -u "alice:$ALICE" "$HREF" | cmp - "$WORK/big.bin"
+[ "$(curl -s -u "alice:$ALICE" -r 100-199 "$HREF" | wc -c)" = 100 ] || fail "resuming a download"
+expect 403 -u "bob:$BOB" "$HREF"
+expect 404 -u "alice:$ALICE" "$CONDENSATE_SERVER/git/nope.git/info/lfs/objects/$OID"
+curl -s -H 'X-Forwarded-Proto: https' -H 'Host: games.example' -u "alice:$ALICE" -H 'Content-Type: application/vnd.git-lfs+json' \
+  -d "{\"operation\":\"download\",\"objects\":[{\"oid\":\"$OID\",\"size\":1}]}" "$URL/info/lfs/objects/batch" | grep -q 'https://games.example/git/demo.git/' || fail "links behind a proxy"
 
 echo "== delete version + gc"
 cs game delete-version demo 0.1.0

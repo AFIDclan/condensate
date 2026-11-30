@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, GameChanges, GameDetail, GameSummary, platformLabel, timeAgo, TokenInfo } from "../api";
 import { GameImage } from "../art";
 import { pickAndUploadImage, Spinner, useToast } from "../components";
@@ -243,12 +244,64 @@ function Editor({ slug, server, onChanged, openStorePage }: { slug: string; serv
         </div>
       </section>
 
+      <SourceCard slug={slug} server={server} />
+
       <FeedbackCard slug={slug} />
 
       <Tokens slug={slug} />
 
       <AgentInstructions slug={slug} title={game.title} server={server} />
     </div>
+  );
+}
+
+/** The game's private git repository on this server. */
+function SourceCard({ slug, server }: { slug: string; server: string }) {
+  const toast = useToast();
+  const [connected, setConnected] = useState<string | null>(null);
+  const url = `${server.replace(/\/+$/, "")}/git/${slug}.git`;
+  const copy = (text: string) =>
+    navigator.clipboard.writeText(text).then(
+      () => toast("info", "Copied"),
+      () => toast("error", "Couldn't copy. Select the text and copy it instead."),
+    );
+  return (
+    <section className="card">
+      <h2>Source code</h2>
+      <p className="dim">
+        Keep this game's code on the Condensate server with git, including large files with Git LFS. Only you can see it, even when the game is
+        public. Git signs in with this app's login, or your Condensate username and password.
+      </p>
+      <pre className="snippet">{url}</pre>
+      <div className="agent-actions">
+        <button
+          className="plain-btn"
+          onClick={async () => {
+            try {
+              const dir = await openDialog({ directory: true, title: "Choose your game's git repository" });
+              if (typeof dir !== "string") return;
+              await api.gitConnect(slug, dir);
+              setConnected(dir);
+            } catch (e) {
+              toast("error", errorMessage(e));
+            }
+          }}
+        >
+          Connect a repo…
+        </button>
+        <button className="text-btn" onClick={() => copy(url)}>
+          Copy address
+        </button>
+        <button className="text-btn" onClick={() => copy(`condensate git clone ${slug}`)}>
+          Copy clone command
+        </button>
+      </div>
+      {connected && (
+        <p className="dim small">
+          Connected {connected}. Push from there with <code>git push -u condensate HEAD</code>
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -325,6 +378,7 @@ Only changed data is uploaded, so publishing again after a small fix is quick.
 - condensate push --only windows-x64 -m "..."  (publish one platform from the project file)
 - condensate game edit ${slug} --cover art/cover.png --banner art/banner.png  (update store art without a new build)
 - condensate game delete-version ${slug} <version>  (remove a broken release; players get the newest remaining one)
+- condensate git connect ${slug}  (in the game's git repo: adds the remote "condensate" for its private source repository; then git push -u condensate HEAD)
 - Put --json after \`condensate\` for machine-readable output, e.g. condensate --json push -m "..."
 
 ## Multiplayer (only if I ask for it; Godot 4.3+)

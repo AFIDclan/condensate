@@ -505,6 +505,21 @@ pub async fn set_library_dir(state: State<'_, AppState>, path: String) -> CmdRes
     Ok(path)
 }
 
+// ---- source (git) ----------------------------------------------------------------------------
+
+/// Add this game's repository on the server as a remote of the git repository in `dir`.
+#[tauri::command]
+pub async fn git_connect(state: State<'_, AppState>, slug: String, dir: String) -> CmdResult<String> {
+    let client = state.client()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use condensate_sdk::git;
+        let cli = git::cli_path().ok_or("the condensate command isn't installed beside the app")?;
+        git::connect(std::path::Path::new(&dir), client.server(), &slug, git::REMOTE, &cli).map_err(err)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 // ---- voice chat and feedback recordings -------------------------------------------------------
 
 fn game_api(app: &AppHandle) -> Arc<GameApi> {
