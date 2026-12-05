@@ -98,6 +98,18 @@ On Linux, the .deb puts the `condensate` CLI in `/usr/bin`. The AppImage copies 
 - **Installer behaviour:** it installs per user with no admin prompt, and puts `condensate` on the user's PATH (`condensate setup add-to-path`).
 - **Build requirements:** Rust and Node on every OS. Windows also needs the MSVC C++ build tools and WebView2. Linux needs the WebKitGTK packages listed at https://tauri.app/start/prerequisites/.
 
+## Android app
+
+A phone companion in `android/`: browse the store and your library, add games to the library, and chat with friends. No downloads or voice. The UI is `client/mobile.html` (`client/src/mobile/`, styled like the desktop). It runs in a WebView, and the server API goes through a small Java bridge (`MainActivity.java`) because the server sends no CORS headers.
+
+```sh
+cd client && npm run build:mobile          # builds the page into android/app/src/main/assets/www
+cd ../android && ./gradlew assembleRelease # needs JAVA_HOME (Android Studio's jbr) and local.properties with sdk.dir
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+`npx vite --config vite.mobile.config.ts` (in `client/`) serves the page at localhost:1430 for a desktop browser, proxying the server.
+
 ## Server operations (on oort)
 
 - **Service:** `systemctl status condensate`. Logs: `journalctl -u condensate -f`.

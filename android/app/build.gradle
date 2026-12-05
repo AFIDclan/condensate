@@ -1,0 +1,30 @@
+plugins {
+    id "com.android.application"
+}
+
+android {
+    namespace "com.condensate.mobile"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.condensate.mobile"
+        minSdk 26
+        // 34 keeps the classic (non edge-to-edge) window, so the keyboard resizes the page.
+        targetSdk 34
+        versionCode 1
+        versionName "0.1.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Signed with the debug key: this app is installed by hand, not from a store.
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
