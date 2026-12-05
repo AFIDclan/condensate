@@ -103,6 +103,37 @@ export function Avatar({ user, size = 36, status }: { user: { display_name: stri
   );
 }
 
+/** Ask for several image files and upload them one by one. Resolves to the ids that uploaded
+ *  and a message for each file that didn't (too big, wrong type...). */
+export function pickAndUploadImages(onProgress: (done: number, total: number) => void): Promise<{ ids: string[]; errors: string[] }> {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.accept = "image/png,image/jpeg,image/gif,image/webp";
+    input.onchange = async () => {
+      const files = [...(input.files ?? [])].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+      const ids: string[] = [];
+      const errors: string[] = [];
+      for (const [i, file] of files.entries()) {
+        onProgress(i, files.length);
+        if (file.size > 8 * 1024 * 1024) {
+          errors.push(`${file.name} is over 8 MB; save it as JPEG or smaller`);
+          continue;
+        }
+        try {
+          ids.push(await api.uploadImage(await file.arrayBuffer()));
+        } catch (e) {
+          errors.push(`${file.name}: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      onProgress(files.length, files.length);
+      resolve({ ids, errors });
+    };
+    input.click();
+  });
+}
+
 /** Ask for an image file and upload it; resolves to the image id (or null if cancelled). */
 export function pickAndUploadImage(): Promise<string | null> {
   return new Promise((resolve, reject) => {

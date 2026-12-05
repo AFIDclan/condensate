@@ -143,6 +143,9 @@ pub struct GameDetail {
     pub summary: GameSummary,
     pub description: String,
     pub versions: Vec<VersionInfo>,
+    /// Gameplay screenshot image ids, in display order.
+    #[serde(default)]
+    pub screenshots: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -165,6 +168,9 @@ pub struct UpdateGameRequest {
     pub cover_image: Option<String>,
     #[serde(default)]
     pub banner_image: Option<String>,
+    /// The full screenshot list (uploaded image ids, in order), replacing the current one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshots: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -383,12 +389,69 @@ pub struct FeedbackSummary {
     pub shots: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A recording with its timeline. In JSON it's the summary's fields with `utterances` and
+/// `shots` holding the lists instead of the counts (one key each).
+#[derive(Debug, Clone)]
 pub struct FeedbackDetail {
-    #[serde(flatten)]
     pub summary: FeedbackSummary,
     pub utterances: Vec<FeedbackUtterance>,
     pub shots: Vec<FeedbackShot>,
+}
+
+impl Serialize for FeedbackDetail {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::Error;
+        let mut v = serde_json::to_value(&self.summary).map_err(S::Error::custom)?;
+        let m = v.as_object_mut().ok_or_else(|| S::Error::custom("summary isn't an object"))?;
+        m.insert("utterances".into(), serde_json::to_value(&self.utterances).map_err(S::Error::custom)?);
+        m.insert("shots".into(), serde_json::to_value(&self.shots).map_err(S::Error::custom)?);
+        v.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for FeedbackDetail {
+    // Servers before 0.4.4 sent `utterances` and `shots` twice, counts first, then lists.
+    // Reading into a Value keeps the last of each.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let mut v = serde_json::Value::deserialize(d)?;
+        let m = v.as_object_mut().ok_or_else(|| D::Error::custom("expected an object"))?;
+        let take = |m: &mut serde_json::Map<String, serde_json::Value>, k: &str| m.remove(k).unwrap_or_else(|| serde_json::Value::Array(vec![]));
+        let utterances: Vec<FeedbackUtterance> = serde_json::from_value(take(m, "utterances")).map_err(D::Error::custom)?;
+        let shots: Vec<FeedbackShot> = serde_json::from_value(take(m, "shots")).map_err(D::Error::custom)?;
+        m.insert("utterances".into(), utterances.len().into());
+        m.insert("shots".into(), shots.len().into());
+        let summary = serde_json::from_value(v).map_err(D::Error::custom)?;
+        Ok(Self { summary, utterances, shots })
+    }
+}
+
+#[cfg(test)]
+mod feedback_tests {
+    use super::*;
+
+    const SUMMARY: &str = r#""id":"f1","game":"g","game_title":"G","host":"H","started_at":1,"ended_at":2,"status":"ready","note":null,"version":"0.1.0","players":["H"]"#;
+    const UTTER: &str = r#"{"id":1,"username":"h","display_name":"H","at_ms":0,"duration_ms":500,"text":"hi","file":"u1.ogg"}"#;
+
+    #[test]
+    fn reads_old_servers_doubled_keys() {
+        let json = format!(r#"{{{SUMMARY},"utterances":1,"shots":0,"utterances":[{UTTER}],"shots":[]}}"#);
+        let d: FeedbackDetail = serde_json::from_str(&json).unwrap();
+        assert_eq!(d.utterances.len(), 1);
+        assert_eq!(d.summary.utterances, 1);
+        assert_eq!(d.summary.id, "f1");
+    }
+
+    #[test]
+    fn writes_each_key_once_and_round_trips() {
+        let json = format!(r#"{{{SUMMARY},"utterances":[{UTTER}],"shots":[]}}"#);
+        let d: FeedbackDetail = serde_json::from_str(&json).unwrap();
+        let out = serde_json::to_string(&d).unwrap();
+        assert_eq!(out.matches("\"utterances\"").count(), 1, "{out}");
+        assert!(out.contains(r#""utterances":[{"#), "{out}");
+        let again: FeedbackDetail = serde_json::from_str(&out).unwrap();
+        assert_eq!(again.utterances[0].text.as_deref(), Some("hi"));
+    }
 }
 
 /// One stretch of someone talking.

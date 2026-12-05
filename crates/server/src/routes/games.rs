@@ -120,12 +120,13 @@ async fn game_detail(db: &SqlitePool, user: &AuthUser, slug: &str) -> ApiResult<
     if !visible_to(row.owner_id, &row.visibility, user) {
         return Err(not_found(format!("no game called {slug}")));
     }
-    let description: String = sqlx::query_scalar("SELECT description FROM games WHERE slug = ?")
+    let (description, screenshots): (String, String) = sqlx::query_as("SELECT description, screenshots FROM games WHERE slug = ?")
         .bind(slug)
         .fetch_one(db)
         .await?;
+    let screenshots = serde_json::from_str(&screenshots).unwrap_or_default();
     let versions = version_list(db, slug, 50).await?;
-    Ok(GameDetail { summary: row.into_summary(), description, versions })
+    Ok(GameDetail { summary: row.into_summary(), description, versions, screenshots })
 }
 
 async fn version_list(db: &SqlitePool, slug: &str, limit: i64) -> ApiResult<Vec<VersionInfo>> {
@@ -298,6 +299,9 @@ pub async fn detail(
     Ok(Json(game_detail(&st.db, &user, &slug).await?))
 }
 
+/// Screenshots on one store page.
+pub const MAX_SCREENSHOTS: usize = 40;
+
 pub async fn update(
     State(st): State<AppState>,
     user: AuthUser,
@@ -325,6 +329,23 @@ pub async fn update(
             let id = super::images::check_id(&st, v).await?;
             sqlx::query(&format!("UPDATE games SET {column} = ? WHERE id = ?")).bind(id).bind(game.id).execute(&st.db).await?;
         }
+    }
+    if let Some(list) = &req.screenshots {
+        if list.len() > MAX_SCREENSHOTS {
+            return Err(bad_request(format!("a game can have at most {MAX_SCREENSHOTS} screenshots")));
+        }
+        let mut ids: Vec<String> = Vec::with_capacity(list.len());
+        for v in list {
+            let id = super::images::check_id(&st, v).await?.ok_or_else(|| bad_request("empty screenshot id"))?;
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        sqlx::query("UPDATE games SET screenshots = ? WHERE id = ?")
+            .bind(serde_json::to_string(&ids).map_err(anyhow::Error::from)?)
+            .bind(game.id)
+            .execute(&st.db)
+            .await?;
     }
     sqlx::query(
         "UPDATE games SET title = COALESCE(?, title), summary = COALESCE(?, summary),

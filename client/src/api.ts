@@ -42,6 +42,8 @@ export interface VersionInfo {
 export interface GameDetail extends GameSummary {
   description: string;
   versions: VersionInfo[];
+  /** Gameplay screenshot image ids, in display order. */
+  screenshots: string[];
 }
 
 export interface LatestBuild {
@@ -173,6 +175,8 @@ export interface GameChanges {
   visibility?: string;
   cover_image?: string;
   banner_image?: string;
+  /** The full screenshot list, replacing the current one. */
+  screenshots?: string[];
 }
 
 /** The voice room or game lobby you're in, and voice chat (from the `voice-state` event). */

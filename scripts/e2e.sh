@@ -87,6 +87,27 @@ cs game edit demo --cover "$WORK/cover.png" >/dev/null
 COVER=$(cs --json game info demo | python3 -c 'import sys,json; print(json.load(sys.stdin)["cover"])')
 curl -sf "$CONDENSATE_SERVER/images/$COVER" | cmp - "$WORK/cover.png"
 
+echo "== screenshots"
+shots() { cs --json game info demo | python3 -c 'import sys,json; print(" ".join(json.load(sys.stdin)["screenshots"]))'; }
+fakepng() { printf '\x89PNG\r\n\x1a\n%s' "$2" >"$1"; }
+mkdir -p "$WORK/shots"
+for n in a b c; do fakepng "$WORK/shots/$n.png" "shot-$n"; done
+cs game edit demo --screenshots "$WORK/shots" >/dev/null
+set -- $(shots)
+[ $# = 3 ] || { echo "FAIL: expected 3 screenshots, got $#"; exit 1; }
+curl -sf "$CONDENSATE_SERVER/images/$1" | cmp - "$WORK/shots/a.png"
+curl -sf "$CONDENSATE_SERVER/images/$3" | cmp - "$WORK/shots/c.png"
+# condensate push syncs the folder named in condensate.toml (only new files are uploaded).
+rm "$WORK/shots/b.png"
+{ echo 'screenshots = "shots"'; cat "$WORK/condensate.toml"; } >"$WORK/shots.toml"
+cs push --config "$WORK/shots.toml" -m "Screenshots" >/dev/null
+[ "$(shots | wc -w)" = 2 ] || { echo "FAIL: push didn't sync screenshots"; exit 1; }
+if XDG_CONFIG_HOME="$WORK/bob" cs game edit demo --clear-screenshots 2>/dev/null; then echo "FAIL: bob edited alice's screenshots"; exit 1; fi
+for i in $(seq 41); do fakepng "$WORK/shots/m$i.png" "many-$i"; done
+if cs game edit demo --screenshots "$WORK/shots" 2>/dev/null; then echo "FAIL: accepted over 40 screenshots"; exit 1; fi
+cs game edit demo --clear-screenshots >/dev/null
+[ -z "$(shots)" ] || { echo "FAIL: screenshots not cleared"; exit 1; }
+
 echo "== friends, messages, playtime"
 tok() { python3 -c 'import sys,json; print(json.load(open(sys.argv[1]))["token"])' "$1/com.condensate.app/settings.json"; }
 ALICE=$(tok "$XDG_CONFIG_HOME"); BOB=$(tok "$WORK/bob")

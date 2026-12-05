@@ -23,6 +23,7 @@ The Condensate app installs the `condensate` command and shares its login with i
 game = "my-game"
 cover = "art/cover.png"       # optional store poster, portrait 2:3 (e.g. 600x900)
 banner = "art/banner.png"     # optional store banner, landscape 16:9 (e.g. 1920x1080)
+screenshots = "art/screenshots" # optional folder of gameplay screenshots (16:9, file-name order, up to 40)
 
 [[build]]
 platform = "windows-x64"      # or linux-x64
@@ -70,6 +71,14 @@ When `condensate.toml` names a `cover` or `banner`, `condensate push` uploads it
 condensate game edit my-game --cover art/cover.png --banner art/banner.png
 ```
 You can also upload artwork in the app under **Studio → Artwork**. Images can be PNG, JPEG, GIF or WebP, up to 8 MB each.
+
+### Screenshots
+
+Screenshots are optional. A game's store page shows them in a strip that opens full size, in the desktop and phone apps. Up to 40, ideally 16:9.
+
+- `screenshots = "art/screenshots"` in `condensate.toml` makes `condensate push` keep the store's screenshots matching that folder (images in file-name order). Only new images are uploaded. A list of files works too: `screenshots = ["art/a.png", "art/b.png"]`.
+- `condensate game edit my-game --screenshots art/screenshots` sets them without a build (files or folders). `--clear-screenshots` removes them all.
+- In the app: **Studio → Screenshots** to add several at once, reorder or remove.
 
 ## Removing a bad version
 

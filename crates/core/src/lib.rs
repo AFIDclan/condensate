@@ -8,6 +8,7 @@
 
 pub mod api;
 pub mod chunk;
+pub mod image;
 pub mod install;
 pub mod manifest;
 pub mod platform;

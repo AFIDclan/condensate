@@ -120,6 +120,20 @@ h1, h2, h3 { font-weight: 400; }
 .m-back.inline { position: static; background: none; backdrop-filter: none; margin-left: -8px; flex-shrink: 0; }
 .m-page > .m-back { position: static; margin-bottom: 10px; }
 
+/* ---- screenshots ---- */
+.m-shots { display: flex; gap: 10px; overflow-x: auto; margin: 16px -16px 0; padding: 0 16px 4px; scroll-snap-type: x mandatory; scroll-padding: 0 16px; scrollbar-width: none; }
+.m-shots::-webkit-scrollbar { display: none; }
+.m-shot { flex: 0 0 82%; aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; background: var(--panel-2); box-shadow: 0 0 0 1px var(--edge); scroll-snap-align: start; }
+.m-shot img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.m-viewer { position: fixed; inset: 0; z-index: 40; background: #000; animation: m-fade 0.15s ease-out; }
+.m-viewer-strip { height: 100%; display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior: contain; }
+.m-viewer-strip::-webkit-scrollbar { display: none; }
+.m-viewer-page { flex: 0 0 100%; height: 100%; display: flex; align-items: center; justify-content: center; scroll-snap-align: start; scroll-snap-stop: always; }
+.m-viewer-page img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.m-viewer-close { position: absolute; top: 12px; right: 12px; width: 44px; height: 44px; border-radius: 50%; background: rgba(255, 255, 255, 0.1); display: inline-flex; align-items: center; justify-content: center; }
+.m-viewer-count { position: absolute; bottom: 18px; left: 0; right: 0; text-align: center; color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }
+@keyframes m-fade { from { opacity: 0; } }
+
 /* ---- people ---- */
 .m-section { margin-bottom: 22px; }
 .m-side-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); margin: 0 0 6px; }

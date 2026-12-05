@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { api, errorMessage, GameChanges, GameDetail, GameSummary, platformLabel, timeAgo, TokenInfo } from "../api";
+import { api, errorMessage, GameChanges, GameDetail, GameSummary, imageUrl, platformLabel, timeAgo, TokenInfo } from "../api";
 import { GameImage } from "../art";
-import { pickAndUploadImage, Spinner, useToast } from "../components";
+import { pickAndUploadImage, pickAndUploadImages, Spinner, useToast } from "../components";
+import { Lightbox } from "../screenshots";
 import { Icon } from "../icons";
 import { FeedbackCard } from "../feedback";
 
@@ -174,6 +175,8 @@ function Editor({ slug, server, onChanged, openStorePage }: { slug: string; serv
             onUpload={() => uploadArt("banner")} onRemove={() => update({ banner_image: "" })} />
         </div>
       </section>
+
+      <ScreenshotsCard ids={game.screenshots ?? []} update={update} />
 
       <section className="card">
         <h2>Store page</h2>
@@ -356,6 +359,7 @@ Create \`condensate.toml\` in the root of the game's repo. Keep only the platfor
 game = "${slug}"
 cover = "art/cover.png"      # optional store poster, portrait 2:3 (e.g. 600x900)
 banner = "art/banner.png"    # optional store banner, landscape 16:9 (e.g. 1920x1080)
+# screenshots = "art/screenshots"  # optional folder of gameplay screenshots (16:9, in file-name order)
 
 [[build]]
 platform = "windows-x64"     # "windows-x64" or "linux-x64"
@@ -377,6 +381,7 @@ Only changed data is uploaded, so publishing again after a small fix is quick.
 - condensate game info ${slug}
 - condensate push --only windows-x64 -m "..."  (publish one platform from the project file)
 - condensate game edit ${slug} --cover art/cover.png --banner art/banner.png  (update store art without a new build)
+- condensate game edit ${slug} --screenshots art/screenshots  (replace the store screenshots with the images in a folder, in name order; --clear-screenshots removes them)
 - condensate game delete-version ${slug} <version>  (remove a broken release; players get the newest remaining one)
 - condensate git connect ${slug}  (in the game's git repo: adds the remote "condensate" for its private source repository; then git push -u condensate HEAD)
 - Put --json after \`condensate\` for machine-readable output, e.g. condensate --json push -m "..."
@@ -404,6 +409,71 @@ transcript.md is a timeline of "[mm:ss] **Player:** what they said", with screen
 - File names can't contain : * ? " < > | or end with a dot or space.
 - Running somewhere other than my computer (CI, a server)? Set CONDENSATE_SERVER=${server} and CONDENSATE_TOKEN to a publish token from the Studio page.
 `;
+}
+
+const MAX_SCREENSHOTS = 40;
+
+/** Gameplay screenshots for the store page: add several at once, reorder, remove. */
+function ScreenshotsCard({ ids, update }: { ids: string[]; update: (changes: GameChanges, note?: string) => Promise<void> }) {
+  const toast = useToast();
+  const [progress, setProgress] = useState<string | null>(null);
+  const [viewing, setViewing] = useState<number | null>(null);
+
+  async function add() {
+    const { ids: added, errors } = await pickAndUploadImages((done, total) => setProgress(total > 1 ? `Uploading ${Math.min(done + 1, total)} of ${total}…` : "Uploading…"));
+    setProgress(null);
+    errors.forEach((e) => toast("error", e));
+    const fresh = added.filter((id) => !ids.includes(id));
+    if (fresh.length === 0) return;
+    const list = [...ids, ...fresh];
+    if (list.length > MAX_SCREENSHOTS) toast("error", `Only the first ${MAX_SCREENSHOTS} screenshots are kept`);
+    await update({ screenshots: list.slice(0, MAX_SCREENSHOTS) }, fresh.length === 1 ? "Screenshot added" : `${fresh.length} screenshots added`);
+  }
+
+  const move = (i: number, d: number) => {
+    const list = [...ids];
+    [list[i], list[i + d]] = [list[i + d], list[i]];
+    update({ screenshots: list });
+  };
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>Screenshots</h2>
+        <button className="plain-btn outline" disabled={!!progress || ids.length >= MAX_SCREENSHOTS} onClick={add}>
+          <Icon name="plus" size={15} /> {progress ?? "Add screenshots"}
+        </button>
+      </div>
+      <p className="dim small">
+        Gameplay shots for the store page, in this order. 16:9 works best (e.g. 1920×1080), up to 8 MB each and {MAX_SCREENSHOTS} in all. Optional:
+        leave it empty and the store page simply has none.
+      </p>
+      {ids.length > 0 && (
+        <div className="shot-grid">
+          {ids.map((id, i) => (
+            <div key={id} className="shot-edit">
+              <button className="shot-thumb" onClick={() => setViewing(i)} title="View">
+                <img src={imageUrl(id) ?? ""} alt={`Screenshot ${i + 1}`} loading="lazy" draggable={false} />
+              </button>
+              <div className="shot-tools">
+                <span className="dim small">{i + 1}</span>
+                <button className="mini-btn" title="Move earlier" disabled={i === 0} onClick={() => move(i, -1)}>
+                  <Icon name="chevron" size={14} className="flip" />
+                </button>
+                <button className="mini-btn" title="Move later" disabled={i === ids.length - 1} onClick={() => move(i, 1)}>
+                  <Icon name="chevron" size={14} />
+                </button>
+                <button className="mini-btn" title="Remove" onClick={() => update({ screenshots: ids.filter((x) => x !== id) })}>
+                  <Icon name="trash" size={14} />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {viewing !== null && <Lightbox ids={ids} start={viewing} onClose={() => setViewing(null)} />}
+    </section>
+  );
 }
 
 function ArtSlot(props: {

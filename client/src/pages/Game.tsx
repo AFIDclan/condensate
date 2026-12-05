@@ -4,6 +4,7 @@ import { PrimaryButton, Spinner } from "../components";
 import { jobFraction, primaryLabel, useActions, useGame } from "../data";
 import { Icon } from "../icons";
 import { gameMenu, useContextMenu } from "../menu";
+import { ScreenshotStrip } from "../screenshots";
 
 /** Everything about one game: owned or not, installed or not. */
 export default function Game({
@@ -88,6 +89,8 @@ export default function Game({
       </section>
 
       <div className="gp-body">
+        <div className="gp-main">
+        <ScreenshotStrip ids={game.screenshots ?? []} />
         <section className="card">
           <h2>Patch notes</h2>
           {game.versions.length === 0 && <p className="dim">No versions published yet.</p>}
@@ -112,6 +115,7 @@ export default function Game({
             );
           })}
         </section>
+        </div>
 
         <aside className="side">
           <div className="card">

@@ -190,6 +190,13 @@ enum GameCmd {
         /// Banner image (landscape, 16:9, e.g. 1920x1080 PNG/JPEG)
         #[arg(long)]
         banner: Option<PathBuf>,
+        /// Gameplay screenshots, replacing the current ones: image files, or folders of them
+        /// (in name order). 16:9 works best.
+        #[arg(long, num_args = 1..)]
+        screenshots: Option<Vec<PathBuf>>,
+        /// Remove all screenshots
+        #[arg(long, conflicts_with = "screenshots")]
+        clear_screenshots: bool,
     },
     /// Delete one version of a game
     DeleteVersion { slug: String, version: String },
@@ -532,7 +539,7 @@ async fn game_cmd(ctx: &Ctx, cmd: GameCmd) -> Result<()> {
             let game = client.create_game(&CreateGameRequest { slug, title, summary, description, visibility }).await?;
             ctx.print(&game, || println!("Created {} ({})", game.summary.title, game.summary.slug));
         }
-        GameCmd::Edit { slug, title, summary, description, visibility, cover, banner } => {
+        GameCmd::Edit { slug, title, summary, description, visibility, cover, banner, screenshots, clear_screenshots } => {
             let cover_image = match cover {
                 Some(p) => Some(upload_image(&client, &p).await?),
                 None => None,
@@ -541,7 +548,19 @@ async fn game_cmd(ctx: &Ctx, cmd: GameCmd) -> Result<()> {
                 Some(p) => Some(upload_image(&client, &p).await?),
                 None => None,
             };
-            let req = UpdateGameRequest { title, summary, description, visibility, cover_image, banner_image };
+            let screenshots = match screenshots {
+                Some(paths) => {
+                    let files = config::screenshot_files(&paths)?;
+                    if files.is_empty() {
+                        bail!("no images found in {}", paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
+                    }
+                    let current = client.game(&slug).await?.screenshots;
+                    Some(upload_screenshots(&client, &files, &current).await?)
+                }
+                None if clear_screenshots => Some(vec![]),
+                None => None,
+            };
+            let req = UpdateGameRequest { title, summary, description, visibility, cover_image, banner_image, screenshots };
             let game = client.update_game(&slug, &req).await?;
             ctx.print(&game, || println!("Updated {}", game.summary.slug));
         }
@@ -597,12 +616,34 @@ async fn upload_image(client: &Client, path: &std::path::Path) -> Result<String>
     client.upload_image(bytes).await.with_context(|| format!("uploading {}", path.display()))
 }
 
+/// Image ids for these files, uploading only the ones the server doesn't already show for this
+/// game (ids are content hashes, so unchanged files are skipped).
+async fn upload_screenshots(client: &Client, files: &[PathBuf], current: &[String]) -> Result<Vec<String>> {
+    if files.len() > 40 {
+        bail!("a game can have at most 40 screenshots ({} given)", files.len());
+    }
+    let mut ids = Vec::with_capacity(files.len());
+    for path in files {
+        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        if bytes.len() > condensate_core::image::MAX_IMAGE_BYTES {
+            bail!("{} is over 8 MB; save it as JPEG or at a smaller size", path.display());
+        }
+        let id = condensate_core::image::image_id(&bytes).ok_or_else(|| anyhow!("{} isn't a PNG, JPEG, GIF or WebP image", path.display()))?;
+        if !current.contains(&id) {
+            client.upload_image(bytes).await.with_context(|| format!("uploading {}", path.display()))?;
+        }
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
 /// Upload the project's artwork and point the game at it if it changed.
 async fn sync_art(client: &Client, game: &str, art: &config::ProjectArt) -> Result<()> {
-    if art.cover.is_none() && art.banner.is_none() {
+    if art.cover.is_none() && art.banner.is_none() && art.screenshots.is_none() {
         return Ok(());
     }
-    let current = client.game(game).await?.summary;
+    let detail = client.game(game).await?;
+    let current = detail.summary;
     let mut req = UpdateGameRequest::default();
     if let Some(path) = &art.cover {
         let id = upload_image(client, path).await?;
@@ -616,7 +657,13 @@ async fn sync_art(client: &Client, game: &str, art: &config::ProjectArt) -> Resu
             req.banner_image = Some(id);
         }
     }
-    if req.cover_image.is_some() || req.banner_image.is_some() {
+    if let Some(files) = &art.screenshots {
+        let ids = upload_screenshots(client, files, &detail.screenshots).await?;
+        if ids != detail.screenshots {
+            req.screenshots = Some(ids);
+        }
+    }
+    if req.cover_image.is_some() || req.banner_image.is_some() || req.screenshots.is_some() {
         client.update_game(game, &req).await?;
         eprintln!("Updated artwork");
     }

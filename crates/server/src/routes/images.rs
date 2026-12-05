@@ -1,4 +1,4 @@
-//! Uploaded images (game covers/banners, avatars). Stored once per content hash and served
+//! Uploaded images (game covers, banners and screenshots, avatars). Stored once per content hash and served
 //! publicly at `/images/<id>`: ids are unguessable hashes and the desktop app's <img> tags
 //! can't send auth headers.
 
@@ -13,22 +13,9 @@ use crate::auth::AuthUser;
 use crate::error::{bad_request, not_found, ApiResult};
 use crate::state::AppState;
 
-pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+pub use condensate_core::image::MAX_IMAGE_BYTES;
+use condensate_core::image::image_id;
 const TYPES: &[(&str, &str)] = &[("png", "image/png"), ("jpg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp")];
-
-fn sniff(b: &[u8]) -> Option<&'static str> {
-    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("png")
-    } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("jpg")
-    } else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
-        Some("gif")
-    } else if b.len() > 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
-        Some("webp")
-    } else {
-        None
-    }
-}
 
 /// `<32 hex>.<ext>`
 pub fn is_valid_id(id: &str) -> bool {
@@ -55,9 +42,7 @@ pub async fn upload(State(st): State<AppState>, _user: AuthUser, body: Bytes) ->
     if body.len() > MAX_IMAGE_BYTES {
         return Err(bad_request("images must be 8 MB or smaller"));
     }
-    let ext = sniff(&body).ok_or_else(|| bad_request("images must be PNG, JPEG, GIF or WebP"))?;
-    let hash = blake3::hash(&body).to_hex();
-    let id = format!("{}.{ext}", &hash[..32]);
+    let id = image_id(&body).ok_or_else(|| bad_request("images must be PNG, JPEG, GIF or WebP"))?;
     let dest = st.storage.images_dir().join(&id);
     if !tokio::fs::try_exists(&dest).await.unwrap_or(false) {
         let tmp = st.storage.tmp_path(&id);

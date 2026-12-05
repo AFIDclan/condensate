@@ -11,12 +11,12 @@ type Route =
   | { page: "library" }
   | { page: "friends" }
   | { page: "me" }
-  | { page: "game"; slug: string }
+  | { page: "game"; slug: string; shot?: number }
   | { page: "chat"; user: string };
 
 function parse(hash: string): Route {
-  const [, page, arg] = hash.replace(/^#/, "").split("/");
-  if (page === "game" && arg) return { page, slug: decodeURIComponent(arg) };
+  const [, page, arg, sub, n] = hash.replace(/^#/, "").split("/");
+  if (page === "game" && arg) return { page, slug: decodeURIComponent(arg), shot: sub === "shot" && n ? Number(n) : undefined };
   if (page === "chat" && arg) return { page, user: decodeURIComponent(arg) };
   if (page === "library" || page === "friends" || page === "me") return { page };
   return { page: "store" };
@@ -340,7 +340,7 @@ function Main({ me, onLogout }: { me: User; onLogout: () => void }) {
         {route.page === "library" && <Library items={library} />}
         {route.page === "friends" && <Friends social={social} />}
         {route.page === "me" && <Me me={me} onLogout={onLogout} />}
-        {route.page === "game" && <Game slug={route.slug} owned={owned.has(route.slug)} onLibraryChange={refreshLibrary} />}
+        {route.page === "game" && <Game slug={route.slug} shot={route.shot} owned={owned.has(route.slug)} onLibraryChange={refreshLibrary} />}
       </main>
       <nav className="m-tabs">
         <TabButton icon="compass" label="Store" on={top === "store"} onClick={() => tab("/store")} />
@@ -445,7 +445,7 @@ function Empty({ title, text }: { title: string; text: string }) {
   );
 }
 
-function Game({ slug, owned, onLibraryChange }: { slug: string; owned: boolean; onLibraryChange: () => void }) {
+function Game({ slug, shot, owned, onLibraryChange }: { slug: string; shot?: number; owned: boolean; onLibraryChange: () => void }) {
   const [game, setGame] = useState<GameDetail | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -518,6 +518,15 @@ function Game({ slug, owned, onLibraryChange }: { slug: string; owned: boolean; 
           ))}
           {latest && <span className="m-tag">Updated {timeAgo(latest.created_at)}</span>}
         </div>
+        {game.screenshots?.length > 0 && (
+          <div className="m-shots">
+            {game.screenshots.map((id, i) => (
+              <button key={id} className="m-shot" onClick={() => go(`/game/${encodeURIComponent(slug)}/shot/${i}`)}>
+                <img src={`${session.server}/images/${id}`} alt={`Screenshot ${i + 1}`} loading="lazy" />
+              </button>
+            ))}
+          </div>
+        )}
         {game.description && (
           <section className="m-card">
             <h2>About</h2>
@@ -537,6 +546,34 @@ function Game({ slug, owned, onLibraryChange }: { slug: string; owned: boolean; 
             </div>
           ))}
         </section>
+      </div>
+      {shot !== undefined && game.screenshots?.length > 0 && <ShotViewer ids={game.screenshots} start={shot} />}
+    </div>
+  );
+}
+
+/** Full-screen screenshots: swipe between them; back (or tapping ×) closes. */
+function ShotViewer({ ids, start }: { ids: string[]; start: number }) {
+  const strip = useRef<HTMLDivElement>(null);
+  const [at, setAt] = useState(start);
+  useLayoutEffect(() => {
+    const el = strip.current;
+    if (el) el.scrollLeft = el.clientWidth * Math.min(start, ids.length - 1);
+  }, []);
+  return (
+    <div className="m-viewer">
+      <div className="m-viewer-strip" ref={strip} onScroll={(e) => setAt(Math.round(e.currentTarget.scrollLeft / e.currentTarget.clientWidth))}>
+        {ids.map((id, i) => (
+          <div key={id} className="m-viewer-page">
+            <img src={`${session.server}/images/${id}`} alt={`Screenshot ${i + 1}`} loading={Math.abs(i - start) < 2 ? "eager" : "lazy"} />
+          </div>
+        ))}
+      </div>
+      <button className="m-viewer-close" onClick={() => history.back()} aria-label="Close">
+        <Icon name="x" size={22} />
+      </button>
+      <div className="m-viewer-count">
+        {at + 1} / {ids.length}
       </div>
     </div>
   );
