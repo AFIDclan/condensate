@@ -1,6 +1,8 @@
 package com.condensate.mobile;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -122,6 +124,17 @@ public class MainActivity extends Activity {
     /** HTTP for the page: `request(id, method, url, headersJson, body)` answers with
      *  `window.__nativeResponse(id, status, text)` (status 0 = network error, text = message). */
     private class Bridge {
+        @JavascriptInterface
+        public void share(final String text) {
+            Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
+            runOnUiThread(() -> startActivity(Intent.createChooser(send, null)));
+        }
+
+        @JavascriptInterface
+        public void copy(final String text) {
+            runOnUiThread(() -> getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Condensate", text)));
+        }
+
         @JavascriptInterface
         public void request(final String id, final String method, final String url, final String headers, final String body) {
             pool.execute(() -> {

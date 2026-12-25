@@ -119,7 +119,7 @@ On Linux, the .deb puts the `condensate` CLI in `/usr/bin`. The AppImage copies 
 
 ## Android app
 
-A phone companion in `android/`: browse the store and your library, add games to the library, and chat with friends. No downloads or voice. The UI is `client/mobile.html` (`client/src/mobile/`, styled like the desktop). It runs in a WebView, and the server API goes through a small Java bridge (`MainActivity.java`) because the server sends no CORS headers.
+A phone companion in `android/`: browse the store and your library, add games to the library, chat with friends, and create and share invite codes. No downloads or voice. The UI is `client/mobile.html` (`client/src/mobile/`, styled like the desktop). It runs in a WebView, and the server API goes through a small Java bridge (`MainActivity.java`) because the server sends no CORS headers.
 
 ```sh
 cd client && npm run build:mobile          # builds the page into android/app/src/main/assets/www
@@ -155,4 +155,4 @@ Releases: `npm run release` builds the APK too when the Android SDK is installed
   ~/condensate-server/bin/condensate-server gc --dry-run
   ~/condensate-server/bin/condensate-server backup
   ```
-- **Accounts:** every account needs an invite code. The first one comes from `condensate-server invite`, and the first account becomes admin. After that, users invite friends from the app (**Account → Invite friends**) or with `condensate invite create`.
+- **Accounts:** every account needs an invite code. The first one comes from `condensate-server invite`, and the first account becomes admin. After that, users invite friends from the app (**Account → Invite friends**, or your picture in the Android app) or with `condensate invite create`.

@@ -1,8 +1,8 @@
 import { FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChatMessage, Conversation, Friend, FriendsResponse, GameDetail, GameSummary, platformLabel, setServer, timeAgo, User, WsEvent, formatPlaytime } from "../api";
+import { ChatMessage, Conversation, Friend, FriendsResponse, GameDetail, GameSummary, Invite, platformLabel, setServer, timeAgo, User, WsEvent, formatPlaytime } from "../api";
 import { GameImage } from "../art";
 import { Icon } from "../icons";
-import { api, DEFAULT_SERVER, errorText, LibraryEntry, loadSession, LOGGED_OUT, saveSession, session, wsUrl } from "./api";
+import { api, copy, DEFAULT_SERVER, errorText, LibraryEntry, loadSession, LOGGED_OUT, saveSession, session, share, wsUrl } from "./api";
 
 // ---- routing: the URL hash, so Android's back button walks the WebView's history -------------
 
@@ -742,6 +742,9 @@ function Friends({ social }: { social: Social }) {
           {data.outgoing.length > 0 && (
             <p className="m-dim m-small">Waiting on {data.outgoing.map((u) => u.display_name).join(", ")} to accept.</p>
           )}
+          <button className="m-link" onClick={() => go("/me")}>
+            Invite someone who isn't on Condensate yet
+          </button>
         </section>
       )}
     </div>
@@ -864,6 +867,78 @@ function dayTime(t: number): string {
 
 // ---- account ---------------------------------------------------------------------------------
 
+/** Invite codes: each one lets a friend make an account. */
+function Invites() {
+  const [invites, setInvites] = useState<Invite[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => {
+    setError(null);
+    api.invites().then(setInvites, (e) => setError(errorText(e)));
+  }, []);
+  useEffect(load, [load]);
+
+  const send = (code: string) => {
+    const text = `Join me on Condensate. Install it from ${session.server}/download/ and make an account with this invite code: ${code}`;
+    if (share(text) === "copied") toast("Invite copied");
+  };
+
+  const create = async () => {
+    setBusy(true);
+    try {
+      const invite = await api.createInvite();
+      setInvites((list) => [invite, ...(list ?? [])]);
+    } catch (e) {
+      toast(errorText(e), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="m-card">
+      <h2>Invite friends</h2>
+      <p className="m-dim m-small">Each code makes one account, and lets that friend set a new password if they forget theirs. Tap a code to copy it.</p>
+      <button className="m-btn" disabled={busy} onClick={create}>
+        Create invite code
+      </button>
+      {error && (
+        <p className="m-error">
+          Couldn't load your codes: {error}{" "}
+          <button className="m-link" onClick={load}>
+            Try again
+          </button>
+        </p>
+      )}
+      {!invites && !error && <Spinner />}
+      {invites && invites.length > 0 && (
+        <ul className="m-invites">
+          {invites.map((i) => (
+            <li key={i.code} className={i.used_by ? "used" : ""}>
+              <button
+                className="m-invite-code"
+                onClick={() => {
+                  copy(i.code);
+                  toast(`${i.code} copied`);
+                }}
+              >
+                <code>{i.code}</code>
+                <span>{i.used_by ? `Used by ${i.used_by}` : `Unused · ${timeAgo(i.created_at)}`}</span>
+              </button>
+              {!i.used_by && (
+                <button className="m-share" onClick={() => send(i.code)}>
+                  Share
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 function Me({ me, onLogout }: { me: User; onLogout: () => void }) {
   return (
     <div className="m-page">
@@ -873,6 +948,7 @@ function Me({ me, onLogout }: { me: User; onLogout: () => void }) {
         <div className="m-dim">@{me.username}</div>
         {me.bio && <p className="m-soft m-center">{me.bio}</p>}
       </div>
+      <Invites />
       <section className="m-card">
         <h2>Account</h2>
         <dl className="m-facts">

@@ -1,11 +1,14 @@
 // The phone app talks to the server's HTTP API directly (the desktop app goes through Rust).
 // In the Android app, requests go through the Java bridge, since the server sends no CORS headers.
-import type { ChatMessage, Conversation, FriendsResponse, GameDetail, GameSummary, User } from "../api";
+import type { ChatMessage, Conversation, FriendsResponse, GameDetail, GameSummary, Invite, User } from "../api";
 
 export const DEFAULT_SERVER = "https://oort-cloud.tail4b4a9d.ts.net";
 
 interface NativeBridge {
   request(id: string, method: string, url: string, headers: string, body: string | null): void;
+  /** Open Android's share sheet. */
+  share(text: string): void;
+  copy(text: string): void;
 }
 
 declare global {
@@ -44,6 +47,21 @@ export class ApiError extends Error {
   ) {
     super(message);
   }
+}
+
+/** Send text to another app (in a desktop browser, copy it). */
+export function share(text: string): "shared" | "copied" {
+  if (window.CondensateNative) {
+    window.CondensateNative.share(text);
+    return "shared";
+  }
+  copy(text);
+  return "copied";
+}
+
+export function copy(text: string) {
+  if (window.CondensateNative) window.CondensateNative.copy(text);
+  else navigator.clipboard.writeText(text).catch(() => {});
 }
 
 /** The login, kept in local storage. */
@@ -118,6 +136,8 @@ export const api = {
   conversations: () => call<Conversation[]>("GET", "/conversations"),
   messages: (username: string) => call<ChatMessage[]>("GET", `/messages/${enc(username)}?limit=100`),
   send: (username: string, body: string) => call<ChatMessage>("POST", `/messages/${enc(username)}`, { body }),
+  invites: () => call<Invite[]>("GET", "/invites"),
+  createInvite: () => call<Invite>("POST", "/invites"),
   markRead: (username: string) => call<void>("POST", `/messages/${enc(username)}/read`),
 };
 
