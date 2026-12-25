@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 condensate-core.workspace = true
+condensate-lan.workspace = true
 condensate-sdk.workspace = true
 anyhow.workspace = true
 serde.workspace = true

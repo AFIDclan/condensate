@@ -118,8 +118,10 @@ impl AuthUser {
         }
     }
 
-    pub fn can_publish(&self, game_id: i64, owner_id: i64) -> bool {
-        owner_id == self.id && self.game_scope.map_or(true, |g| g == game_id)
+    /// Whether this login or token covers the game (publish tokens can be limited to one). The
+    /// user must also work on it: see `routes::games::works_on`.
+    pub fn in_scope(&self, game_id: i64) -> bool {
+        self.game_scope.map_or(true, |g| g == game_id)
     }
 }
 

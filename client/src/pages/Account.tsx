@@ -115,7 +115,7 @@ export default function Account({ session, onLogout, onUserChanged }: { session:
 
         <section className="card">
           <h2>Invite friends</h2>
-          <p className="dim">Each code works once. Send it with the installer link: {session.server}/download/</p>
+          <p className="dim">Each code makes one account, and lets that friend set a new password if they forget theirs. Send it with the installer link: {session.server}/download/</p>
           <div className="row">
             <button className="plain-btn" onClick={newInvite}>Create invite code</button>
           </div>
@@ -124,9 +124,13 @@ export default function Account({ session, onLogout, onUserChanged }: { session:
               <li key={i.code}>
                 <code>{i.code}</code>
                 <span className="dim small">{i.used_by ? `used by ${i.used_by}` : `unused · ${timeAgo(i.created_at)}`}</span>
-                {!i.used_by && (
-                  <button className="link small" onClick={() => navigator.clipboard.writeText(i.code)}>Copy</button>
-                )}
+                <button
+                  className="link small"
+                  title={i.used_by ? `If ${i.used_by} forgets their password, this code lets them set a new one` : undefined}
+                  onClick={() => navigator.clipboard.writeText(i.code)}
+                >
+                  Copy
+                </button>
               </li>
             ))}
           </ul>

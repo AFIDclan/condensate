@@ -102,6 +102,17 @@ pub async fn login(state: State<'_, AppState>, server: String, username: String,
     Ok(resp.user)
 }
 
+/// Forgot password: the invite code the account was created with sets a new password and logs in.
+#[tauri::command]
+pub async fn reset_password(state: State<'_, AppState>, server: String, invite: String, password: String) -> CmdResult<User> {
+    let server = normalize_server(&server)?;
+    let client = Client::new(&server, None).map_err(err)?;
+    let req = ResetPasswordRequest { invite_code: invite, new_password: password };
+    let resp = client.reset_password(&req).await.map_err(err)?;
+    save_login(&state, &server, &resp)?;
+    Ok(resp.user)
+}
+
 #[tauri::command]
 pub async fn register(
     state: State<'_, AppState>,
@@ -458,6 +469,22 @@ pub async fn create_game(state: State<'_, AppState>, slug: String, title: String
 #[tauri::command]
 pub async fn update_game(state: State<'_, AppState>, slug: String, changes: UpdateGameRequest) -> CmdResult<GameDetail> {
     state.client()?.update_game(&slug, &changes).await.map_err(err)
+}
+
+/// Who works on a game: its owner and collaborators.
+#[tauri::command]
+pub async fn collaborators(state: State<'_, AppState>, slug: String) -> CmdResult<Collaborators> {
+    state.client()?.collaborators(&slug).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn add_collaborator(state: State<'_, AppState>, slug: String, username: String) -> CmdResult<Collaborators> {
+    state.client()?.add_collaborator(&slug, &username).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn remove_collaborator(state: State<'_, AppState>, slug: String, username: String) -> CmdResult<()> {
+    state.client()?.remove_collaborator(&slug, &username).await.map_err(err)
 }
 
 #[tauri::command]

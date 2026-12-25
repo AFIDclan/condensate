@@ -174,6 +174,11 @@ impl Client {
         self.post("/auth/login", req).await
     }
 
+    /// Forgot password: set a new one with the invite code the account was created with.
+    pub async fn reset_password(&self, req: &ResetPasswordRequest) -> Result<AuthResponse> {
+        self.post("/auth/reset-password", req).await
+    }
+
     pub async fn logout(&self) -> Result<()> {
         self.post::<_, OkResponse>("/auth/logout", &serde_json::json!({})).await.map(|_| ())
     }
@@ -265,6 +270,19 @@ impl Client {
         self.get("/me/games").await
     }
 
+    /// Who works on a game (for its owner and collaborators).
+    pub async fn collaborators(&self, slug: &str) -> Result<Collaborators> {
+        self.get(&format!("/games/{slug}/collaborators")).await
+    }
+
+    pub async fn add_collaborator(&self, slug: &str, username: &str) -> Result<Collaborators> {
+        self.put_empty(&format!("/games/{slug}/collaborators/{username}")).await
+    }
+
+    pub async fn remove_collaborator(&self, slug: &str, username: &str) -> Result<()> {
+        self.delete::<OkResponse>(&format!("/games/{slug}/collaborators/{username}")).await.map(|_| ())
+    }
+
     pub async fn delete_version(&self, slug: &str, version: &str) -> Result<()> {
         self.delete::<OkResponse>(&format!("/games/{slug}/versions/{version}")).await.map(|_| ())
     }
@@ -354,7 +372,7 @@ impl Client {
 
     // ---- feedback recordings -------------------------------------------------------------------
 
-    /// A game's feedback recordings, newest first (owner only).
+    /// A game's feedback recordings, newest first (owner and collaborators only).
     pub async fn feedback_list(&self, slug: &str) -> Result<Vec<FeedbackSummary>> {
         self.get(&format!("/games/{slug}/feedback")).await
     }

@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/sdk", "crates/server", "crates/cli", "client/src-tauri"]
+members = ["crates/core", "crates/sdk", "crates/lan", "crates/server", "crates/cli", "client/src-tauri"]
 # The desktop client needs WebView system libraries; build it explicitly with `-p condensate-client`
 # or `npm run tauri dev`. Plain `cargo build`/`cargo test` skip it so the server box needs nothing extra.
-default-members = ["crates/core", "crates/sdk", "crates/server", "crates/cli"]
+default-members = ["crates/core", "crates/sdk", "crates/lan", "crates/server", "crates/cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 condensate-core = { path = "crates/core" }
 condensate-sdk = { path = "crates/sdk" }
+condensate-lan = { path = "crates/lan" }
 
 anyhow = "1"
 argon2 = "0.5"
@@ -24,6 +25,7 @@ clap = { version = "4", features = ["derive", "env"] }
 dirs = "5"
 fastcdc = "3"
 futures = "0.3"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rand = "0.8"
 # TLS for the direct address. ring only: aws-lc-rs needs cmake to build on Windows.
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
@@ -37,7 +39,7 @@ sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate", "mac
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 toml = "0.8"
-tower-http = { version = "0.6", features = ["trace", "fs"] }
+tower-http = { version = "0.6", features = ["trace", "fs", "set-header"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 walkdir = "2"

@@ -4,6 +4,8 @@ import { api, ChatMessage, Conversation, errorMessage, FriendsResponse, Presence
 import { useToast } from "./components";
 
 interface Social {
+  /** Your username. */
+  me: string;
   friends: FriendsResponse | null;
   conversations: Conversation[];
   /** Unread messages across all conversations. */
@@ -129,6 +131,7 @@ export function SocialProvider({ me, children }: { me: string; children: ReactNo
 
   const value = useMemo<Social>(
     () => ({
+      me,
       friends,
       conversations,
       unread: conversations.reduce((n, c) => n + c.unread, 0),
@@ -145,7 +148,7 @@ export function SocialProvider({ me, children }: { me: string; children: ReactNo
       joinLobby,
       joinRoom,
     }),
-    [friends, conversations, connected, refreshFriends, markRead, joinLobby, joinRoom],
+    [me, friends, conversations, connected, refreshFriends, markRead, joinLobby, joinRoom],
   );
 
   return <SocialContext.Provider value={value}>{children}</SocialContext.Provider>;

@@ -4,15 +4,18 @@
 //   - latest.json, which installed apps poll to update themselves
 //   - index.html, the download page at <server>/download/
 //   - condensate-godot.zip, the Godot multiplayer addon (sdk/godot/addons/condensate)
+//   - condensate-js.tgz, the JavaScript and React multiplayer package (sdk/js)
+//   - Condensate.apk, the Android companion app (android/), when the Android SDK is installed here
 //
-// Usage: node scripts/release.mjs ["release notes"] [--only windows|linux|page]
+// Usage: node scripts/release.mjs ["release notes"] [--only windows|linux|android|page]
 // Windows builds on this machine. Linux builds in ~/condensate on the deploy host, which needs
 // Rust, Node in ~/.local/node and the Tauri Linux packages (see README). The signing key at
 // ~/.tauri/condensate.key is streamed to that build over ssh and never written to disk there.
-// `--only page` rebuilds just the download page from the published latest.json.
+// `--only page` rebuilds just the download page from the published latest.json; `--only android`
+// does that plus building and uploading the APK.
 // Env: CONDENSATE_DEPLOY_HOST (default oort-tunnel), CONDENSATE_SERVER (public URL).
 import { execSync, spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,7 +31,8 @@ const server = (process.env.CONDENSATE_SERVER ?? conf.plugins.updater.endpoints[
 const args = process.argv.slice(2);
 const onlyAt = args.indexOf("--only");
 const only = onlyAt >= 0 ? args.splice(onlyAt, 2)[1] : null;
-if (only && !["windows", "linux", "page"].includes(only)) throw new Error("--only takes windows, linux or page");
+if (only && !["windows", "linux", "android", "page"].includes(only)) throw new Error("--only takes windows, linux, android or page");
+const pageOnly = only === "page" || only === "android";
 const buildWindows = !only || only === "windows";
 const buildLinux = !only || only === "linux";
 
@@ -40,7 +44,15 @@ let version = conf.version;
 let platforms = {};
 const uploads = []; // files in `out` to copy to the server, before index.html and latest.json
 
-if (only === "page") {
+if (!only || only === "android") {
+  const apk = buildAndroid(only === "android");
+  if (apk) {
+    copyFileSync(apk, join(out, "Condensate.apk"));
+    uploads.push("Condensate.apk");
+  }
+}
+
+if (pageOnly) {
   if (!published) throw new Error(`no latest.json at ${download("latest.json")} to build the page from`);
   version = published.version;
   platforms = published.platforms ?? {};
@@ -116,28 +128,75 @@ if (only === "page") {
 
   writeFileSync(join(out, "condensate-godot.zip"), zipFolder(join(repo, "sdk", "godot"), "addons/condensate"));
   uploads.push("condensate-godot.zip");
+  packJs();
+  uploads.push("condensate-js.tgz");
   writeFileSync(join(out, "latest.json"), JSON.stringify({ version, notes: args[0] ?? `Condensate ${version}`, pub_date: new Date().toISOString(), platforms }, null, 2));
 }
 
-writeFileSync(join(out, "index.html"), downloadPage(version, "windows-x86_64" in platforms, "linux-x86_64" in platforms));
+// The page offers the APK if this release has one or the server already does.
+const hasAndroid = uploads.includes("Condensate.apk") || (await fetch(download("Condensate.apk"), { method: "HEAD" }).then((r) => r.ok).catch(() => false));
+// The page links each installer under its versioned name: a name that never changes lets a
+// browser hand back the copy it downloaded for an older version.
+const named = (key, fallback) => (platforms[key] ? platforms[key].url.split("/").pop() : fallback);
+const names = {
+  windows: "windows-x86_64" in platforms ? named("windows-x86_64") : null,
+  appimage: "linux-x86_64" in platforms ? named("linux-x86_64") : null,
+  deb: "linux-x86_64" in platforms ? named("linux-x86_64-deb", `Condensate_${version}_amd64.deb`) : null,
+};
+writeFileSync(join(out, "index.html"), downloadPage(version, names, hasAndroid));
 
 console.log(`Uploading to ${host}...`);
 // latest.json goes last, so apps only see the update once the installers are in place.
-const files = [...uploads, "index.html", ...(only === "page" ? [] : ["latest.json"])].map((f) => `"${join(out, f)}"`).join(" ");
+const files = [...uploads, "index.html", ...(pageOnly ? [] : ["latest.json"])].map((f) => `"${join(out, f)}"`).join(" ");
 execSync(`scp -q ${files} ${host}:condensate-server/data/downloads/`, { stdio: "inherit" });
-console.log(only === "page" ? `Updated the download page: ${server}/download/` : `Published ${version} (${Object.keys(platforms).join(", ")}): ${server}/download/`);
+console.log(pageOnly ? `Updated the download page${uploads.includes("Condensate.apk") ? " and the Android app" : ""}: ${server}/download/` : `Published ${version} (${Object.keys(platforms).join(", ")}): ${server}/download/`);
+
+/** Build the Android app's APK; returns its path, or null when the Android SDK isn't installed
+ *  here (unless `required`). */
+function buildAndroid(required) {
+  const android = join(repo, "android");
+  const sdk = process.env.ANDROID_HOME ?? join(process.env.LOCALAPPDATA ?? join(homedir(), "Android"), process.env.LOCALAPPDATA ? "Android/Sdk" : "Sdk");
+  if (!existsSync(sdk)) {
+    if (required) throw new Error(`no Android SDK at ${sdk} (set ANDROID_HOME)`);
+    console.warn(`Skipping the Android app: no Android SDK at ${sdk}.`);
+    return null;
+  }
+  const localProps = join(android, "local.properties");
+  if (!existsSync(localProps)) writeFileSync(localProps, `sdk.dir=${sdk.replace(/\\/g, "/")}\n`);
+  // Android Studio's bundled JDK, unless JAVA_HOME says otherwise.
+  const studioJdk = process.platform === "win32" ? "C:/Program Files/Android/Android Studio/jbr" : null;
+  const env = { ...process.env, ...(process.env.JAVA_HOME || !studioJdk ? {} : { JAVA_HOME: studioJdk }) };
+  console.log("Building the Android app...");
+  execSync("npm run build:mobile", { cwd: client, stdio: "inherit" });
+  // By full path: Windows may be set not to run programs from the current folder by name.
+  const gradlew = join(android, process.platform === "win32" ? "gradlew.bat" : "gradlew");
+  execSync(`"${gradlew}" assembleRelease -q`, { cwd: android, stdio: "inherit", env });
+  return join(android, "app", "build", "outputs", "apk", "release", "app-release.apk");
+}
+
+/** Build the JavaScript multiplayer package into `out`. */
+function packJs() {
+  const js = join(repo, "sdk", "js");
+  execSync("npm ci --no-audit --no-fund --loglevel=error && npm run -s build", { cwd: js, stdio: "inherit" });
+  const [{ filename }] = JSON.parse(execSync(`npm pack --json --pack-destination "${out}"`, { cwd: js, encoding: "utf8" }));
+  renameSync(join(out, filename), join(out, "condensate-js.tgz"));
+}
 
 /** The download page: one button for the visitor's OS, the other downloads as small links, install tips folded away. */
-function downloadPage(version, hasWindows, hasLinux) {
+function downloadPage(version, names, hasAndroid) {
+  const hasWindows = !!names.windows;
+  const hasLinux = !!names.appimage;
   const options = [
-    hasWindows && { id: "windows", label: "Windows", button: "Download for Windows", href: "Condensate-setup.exe" },
-    hasLinux && { id: "linux", label: "Linux AppImage", button: "Download for Linux", href: "Condensate-x86_64.AppImage" },
-    hasLinux && { id: "deb", label: ".deb", button: "Download .deb", href: "Condensate-amd64.deb" },
+    hasWindows && { id: "windows", label: "Windows", button: "Download for Windows", href: names.windows },
+    hasLinux && { id: "linux", label: "Linux AppImage", button: "Download for Linux", href: names.appimage },
+    hasLinux && { id: "deb", label: ".deb", button: "Download .deb", href: names.deb },
+    hasAndroid && { id: "android", label: "Android", button: "Download for Android", href: "Condensate.apk" },
   ].filter(Boolean);
   const help = [
     hasWindows && `<p><b>Windows</b> If SmartScreen warns you, click <i>More info</i>, then <i>Run anyway</i>.</p>`,
-    hasLinux && `<p><b>AppImage</b> Run <code>chmod +x Condensate-x86_64.AppImage</code>, then open it. Ubuntu 24.04+ also needs <code>sudo apt install libfuse2t64</code>.</p>`,
-    hasLinux && `<p><b>.deb</b> <code>sudo apt install ./Condensate-amd64.deb</code></p>`,
+    hasAndroid && `<p><b>Android</b> The phone app is for browsing the store and chatting with friends; games install and run on a computer. Open the downloaded file, and if Android asks, allow your browser to install apps.</p>`,
+    hasLinux && `<p><b>AppImage</b> Run <code>chmod +x ${names.appimage}</code>, then open it. Ubuntu 24.04+ also needs <code>sudo apt install libfuse2t64</code>.</p>`,
+    hasLinux && `<p><b>.deb</b> <code>sudo apt install ./${names.deb}</code></p>`,
   ].filter(Boolean);
   return `<!doctype html>
 <html lang="en">
@@ -183,7 +242,7 @@ ${help.length ? `<details><summary>Install help</summary>${help.join("")}</detai
 <script>
 const options = ${JSON.stringify(options)};
 const ua = navigator.userAgent;
-const pick = (/Linux/.test(ua) && !/Android/.test(ua) && options.find((o) => o.id === "linux")) || options[0];
+const pick = (/Android/.test(ua) && options.find((o) => o.id === "android")) || (/Linux/.test(ua) && !/Android/.test(ua) && options.find((o) => o.id === "linux")) || options[0];
 if (pick) {
   const primary = document.getElementById("primary");
   primary.href = pick.href;

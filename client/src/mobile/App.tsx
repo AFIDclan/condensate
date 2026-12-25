@@ -146,6 +146,8 @@ function Login({ onDone }: { onDone: (u: User) => void }) {
   const [showServer, setShowServer] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [reset, setReset] = useState(false);
+  const [invite, setInvite] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -155,7 +157,7 @@ function Login({ onDone }: { onDone: (u: User) => void }) {
     setError(null);
     session.server = server.trim().replace(/\/+$/, "");
     try {
-      const r = await api.login(username.trim(), password);
+      const r = reset ? await api.resetPassword(invite.trim(), password) : await api.login(username.trim(), password);
       session.token = r.token;
       setServer(session.server);
       saveSession({ server: session.server, token: r.token, user: r.user });
@@ -171,13 +173,32 @@ function Login({ onDone }: { onDone: (u: User) => void }) {
     <div className="m-login">
       <form className="m-login-card" onSubmit={submit}>
         <Wordmark />
+        {reset ? (
+          <>
+            <p className="m-dim m-small">
+              Type the invite code you made your account with. The friend who invited you can find it on their Account page, beside your name.
+            </p>
+            <label className="m-field">
+              Invite code
+              <input value={invite} onChange={(e) => setInvite(e.target.value)} placeholder="XXXX-XXXX-XXXX" autoCapitalize="characters" autoCorrect="off" required />
+            </label>
+          </>
+        ) : (
+          <label className="m-field">
+            Username
+            <input value={username} onChange={(e) => setUsername(e.target.value)} autoCapitalize="none" autoCorrect="off" autoComplete="username" required />
+          </label>
+        )}
         <label className="m-field">
-          Username
-          <input value={username} onChange={(e) => setUsername(e.target.value)} autoCapitalize="none" autoCorrect="off" autoComplete="username" required />
-        </label>
-        <label className="m-field">
-          Password
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+          {reset ? "New password" : "Password"}
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete={reset ? "new-password" : "current-password"}
+            minLength={reset ? 8 : undefined}
+            required
+          />
         </label>
         {showServer && (
           <label className="m-field">
@@ -187,7 +208,18 @@ function Login({ onDone }: { onDone: (u: User) => void }) {
         )}
         {error && <p className="m-error">{error}</p>}
         <button className="m-btn" disabled={busy}>
-          {busy ? "Logging in…" : "Log in"}
+          {busy ? "…" : reset ? "Set new password" : "Log in"}
+        </button>
+        <button
+          type="button"
+          className="m-link"
+          onClick={() => {
+            setReset(!reset);
+            setPassword("");
+            setError(null);
+          }}
+        >
+          {reset ? "Back to log in" : "Forgot password?"}
         </button>
         {!showServer && (
           <button type="button" className="m-link" onClick={() => setShowServer(true)}>

@@ -31,7 +31,7 @@ Players always know when they're being recorded:
 
 Any player can leave their voice out with **Leave me out** in the voice panel.
 
-When the recording stops, or the host leaves, the server transcribes each stretch of speech with Whisper. The game's owner then finds the recording in **Studio → Playtest feedback**. From there they can:
+When the recording stops, or the host leaves, the server transcribes each stretch of speech with Whisper. The game's owner or a collaborator then finds the recording in **Studio → Playtest feedback**. From there they can:
 - read the timeline with the screenshots in place;
 - save it to a folder;
 - copy a command for an AI agent.
@@ -51,7 +51,7 @@ A pulled recording is a folder containing:
 
 The Studio page's "Publish with an AI agent" instructions explain this to coding agents.
 
-Only the game's owner (and server admins) can see recordings. Deleting a recording in Studio removes its audio and screenshots.
+Only the game's owner and collaborators (and server admins) can see recordings. Deleting a recording in Studio removes its audio and screenshots.
 
 ## Setting up transcription (once, on the server)
 

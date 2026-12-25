@@ -70,7 +70,7 @@ The host can **record feedback** for a playtest, either from the app's voice pan
 - Players press **F12** to save a screenshot of a moment they want to point out. To use another key, set **Project Settings → Condensate → Feedback Screenshot Key** (for example `F9`).
 - The addon shows a "● REC" indicator in the corner and announces when recording starts, so players always know. It hides itself in screenshots.
 
-Recordings appear in Condensate Studio for the game's owner, and `condensate feedback pull <game>` saves one as a Markdown timeline with the screenshots.
+Recordings appear in Condensate Studio for the game's owner and collaborators, and `condensate feedback pull <game>` saves one as a Markdown timeline with the screenshots.
 
 To tell the developer where each screenshot was taken, set a context function:
 
@@ -91,7 +91,7 @@ Condensate.feedback_context = func(): return {"level": level_name, "position": s
 
 ## Notes
 
-- **Routing:** traffic is relayed by the Condensate server over a reliable connection. "Unreliable" packets still arrive in order, but they may be dropped if a player falls behind. Faster routes will come later without any change to your game: direct connections between players, or a UDP relay.
+- **Routing:** traffic between players on the same network goes straight from one PC to the other. The rest is relayed by the Condensate server. Each pair of players gets the best route it can, so one remote player doesn't slow down the others. Your game doesn't need to do anything. "Unreliable" packets may be dropped, and may overtake reliable ones.
 - **Max packet size:** 1 MiB.
 - **Testing alone:** run two copies of the game from the editor (**Debug → Customize Run Instances**). Both log in as you, and you're allowed to join your own lobby.
 - **Example:** `demo/main.gd` in this repository's `sdk/godot` project is a complete example, with hosting, joining, invites and chat.

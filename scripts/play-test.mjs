@@ -172,6 +172,42 @@ try {
 
   for (const s of [b, c, carolHub, bobHub]) s.sock.close();
 
+  // LAN introductions: members who made an offer hear about each other; the server passes on
+  // route changes in order with packets, and leaves linked members out of broadcasts.
+  {
+    const [h, m, old] = [play(alice), play(bob), play(carol)];
+    await Promise.all([h, m, old].map((s) => s.ready));
+    check((await h.next((x) => x.op === "welcome")).lan === true, "welcome says the server introduces LAN players");
+    const cert = (c) => c.repeat(64);
+    h.send({ op: "lan", addrs: ["192.168.1.5:4000", "evil.example:80"], cert: cert("a") });
+    const lob = await h.request({ op: "create_lobby", max_members: 4 });
+    m.send({ op: "lan", addrs: ["192.168.1.6:4000"], cert: cert("b") });
+    await m.request({ op: "join_lobby", lobby: lob.lobby.id });
+    await old.request({ op: "join_lobby", lobby: lob.lobby.id });
+    const toM = await m.next((x) => x.op === "lan_peer");
+    const toH = await h.next((x) => x.op === "lan_peer");
+    check(toM.member === 1 && toM.cert === cert("a") && toM.addrs.join() === "192.168.1.5:4000", "bob hears where alice is (only real addresses)");
+    check(toH.member === 2 && toH.cert === cert("b"), "alice hears where bob is");
+    check(await old.next((x) => x.op === "lan_peer", 200).then(() => false, () => true), "carol, whose app made no offer, isn't told");
+    const bytes = (s) => new TextEncoder().encode(s);
+    const text = (p) => new TextDecoder().decode(p.binary.slice(6));
+    h.sock.send(packet(0, bytes("one")));
+    h.send({ op: "route", member: 2, direct: true, link: 7 });
+    h.sock.send(packet(0, bytes("two")));
+    h.send({ op: "route", member: 2, direct: false, link: 7, acked: 3 });
+    h.sock.send(packet(0, bytes("three")));
+    const seen = [];
+    for (let i = 0; i < 4; i++) {
+      const x = await m.next((x) => x.binary || x.op === "route");
+      seen.push(x.binary ? text(x) : `${x.direct}/${x.member}/${x.link}/${x.acked}`);
+    }
+    check(seen.join(" ") === "one true/1/7/0 false/1/7/3 three", `bob gets route changes in order, and no broadcasts in between (${seen.join(" ")})`);
+    const others = [];
+    for (let i = 0; i < 3; i++) others.push(text(await old.next((x) => x.binary)));
+    check(others.join() === "one,two,three", "carol gets every broadcast");
+    for (const s of [h, m, old]) s.sock.close();
+  }
+
   // Voice and feedback recordings.
   {
     const [h, m, o, watcher] = [play(alice), play(carol), play(bob), hub(bob)];

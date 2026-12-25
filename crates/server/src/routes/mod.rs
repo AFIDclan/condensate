@@ -8,7 +8,10 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use condensate_core::api::ServerInfo;
+use axum::http::header::CACHE_CONTROL;
+use axum::http::HeaderValue;
 use tower_http::services::ServeDir;
+use tower_http::set_header::SetResponseHeader;
 use tower_http::trace::TraceLayer;
 
 use crate::error::ApiResult;
@@ -20,6 +23,7 @@ pub fn router(state: AppState) -> Router {
         // accounts
         .route("/auth/register", post(accounts::register))
         .route("/auth/login", post(accounts::login))
+        .route("/auth/reset-password", post(accounts::reset_password))
         .route("/auth/logout", post(accounts::logout))
         .route("/me", get(accounts::me).patch(accounts::update_me))
         .route("/me/password", post(accounts::change_password))
@@ -36,6 +40,8 @@ pub fn router(state: AppState) -> Router {
         .route("/library/{slug}", put(games::library_add).delete(games::library_remove))
         .route("/me/games", get(games::my_games))
         .route("/games/{slug}/versions/{version}", delete(games::delete_version))
+        .route("/games/{slug}/collaborators", get(games::collaborators))
+        .route("/games/{slug}/collaborators/{username}", put(games::add_collaborator).delete(games::remove_collaborator))
         .route("/games/{slug}/playtime", post(games::report_playtime))
         // images
         .route("/images", put(images::upload))
@@ -60,7 +66,13 @@ pub fn router(state: AppState) -> Router {
         .route("/chunks/{hash}", get(chunks::download).put(chunks::upload));
 
     // Public files such as the app installer: <data>/downloads/*, no login needed.
-    let downloads = ServeDir::new(state.config.data_dir.join("downloads"));
+    // "no-cache": a browser asks whether its copy is still current before using it, so a
+    // replaced installer or page is never served stale.
+    let downloads = SetResponseHeader::overriding(
+        ServeDir::new(state.config.data_dir.join("downloads")),
+        CACHE_CONTROL,
+        HeaderValue::from_static("no-cache"),
+    );
 
     Router::new()
         .route("/", get(|| async { "Condensate server\n" }))

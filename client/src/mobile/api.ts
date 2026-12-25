@@ -101,6 +101,8 @@ export interface LibraryEntry {
 }
 
 export const api = {
+  resetPassword: (invite: string, password: string) =>
+    call<{ token: string; user: User }>("POST", "/auth/reset-password", { invite_code: invite, new_password: password }),
   login: (username: string, password: string) => call<{ token: string; user: User }>("POST", "/auth/login", { username, password }),
   logout: () => call<void>("POST", "/auth/logout"),
   me: () => call<User>("GET", "/me"),

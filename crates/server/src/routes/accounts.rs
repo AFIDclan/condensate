@@ -8,7 +8,7 @@ use crate::db::{is_unique_violation, now};
 use crate::error::{bad_request, forbidden, not_found, ApiError, ApiResult};
 use crate::state::AppState;
 
-use super::games::{summaries_where, Bind, HAS_VERSION};
+use super::games::{find_game, summaries_where, Bind, HAS_VERSION};
 
 #[derive(FromRow)]
 pub struct UserRow {
@@ -143,6 +143,34 @@ pub async fn login(State(st): State<AppState>, Json(req): Json<LoginRequest>) ->
     }
     st.login_limiter.record_success(&req.username);
     let token = auth::create_session(&st.db, user_id, "login").await?;
+    Ok(Json(AuthResponse { token, user: load_user(&st.db, user_id).await? }))
+}
+
+/// Forgot password: whoever holds the invite code an account was created with may set a new
+/// password for it. The friend who issued the code still sees it in their invite list, beside the
+/// name of who used it, so they can hand it back. Logs the account in and every other session out.
+pub async fn reset_password(
+    State(st): State<AppState>,
+    Json(req): Json<ResetPasswordRequest>,
+) -> ApiResult<Json<AuthResponse>> {
+    const LIMIT_KEY: &str = "\0reset-password"; // not a possible username
+    if st.login_limiter.is_blocked(LIMIT_KEY) {
+        return Err(ApiError::TooManyRequests("too many wrong invite codes, try again in 15 minutes".into()));
+    }
+    validate_password(&req.new_password)?;
+    let code = req.invite_code.trim().to_uppercase();
+    let user_id: Option<i64> = sqlx::query_scalar("SELECT used_by FROM invites WHERE code = ? AND used_by IS NOT NULL")
+        .bind(&code)
+        .fetch_optional(&st.db)
+        .await?;
+    let Some(user_id) = user_id else {
+        st.login_limiter.record_failure(LIMIT_KEY);
+        return Err(forbidden("no account was created with that invite code"));
+    };
+    let hash = auth::hash_password(req.new_password).await?;
+    sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?").bind(hash).bind(user_id).execute(&st.db).await?;
+    sqlx::query("DELETE FROM tokens WHERE user_id = ? AND kind = 'session'").bind(user_id).execute(&st.db).await?;
+    let token = auth::create_session(&st.db, user_id, "password reset").await?;
     Ok(Json(AuthResponse { token, user: load_user(&st.db, user_id).await? }))
 }
 
@@ -306,15 +334,11 @@ pub async fn create_token(
     }
     let game_id = match &req.game {
         Some(slug) => {
-            let (id, owner): (i64, i64) = sqlx::query_as("SELECT id, owner_id FROM games WHERE slug = ?")
-                .bind(slug)
-                .fetch_optional(&st.db)
-                .await?
-                .ok_or_else(|| not_found("no such game"))?;
-            if owner != user.id {
-                return Err(forbidden("you can only create tokens for your own games"));
+            let game = find_game(&st.db, slug, user.id).await?.filter(|g| g.visible_to(user.is_admin)).ok_or_else(|| not_found("no such game"))?;
+            if !game.works_on {
+                return Err(forbidden("you can only create tokens for games you work on"));
             }
-            Some(id)
+            Some(game.id)
         }
         None => None,
     };

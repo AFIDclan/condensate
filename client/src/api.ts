@@ -179,6 +179,13 @@ export interface GameChanges {
   screenshots?: string[];
 }
 
+/** Who works on a game. Only the owner (`can_manage`) can add or remove people. */
+export interface Collaborators {
+  owner: User;
+  collaborators: User[];
+  can_manage: boolean;
+}
+
 /** The voice room or game lobby you're in, and voice chat (from the `voice-state` event). */
 export interface VoiceState {
   game: { slug: string; title: string } | null;
@@ -208,6 +215,8 @@ export interface VoiceMember {
   voice: boolean;
   recorded: boolean;
   speaking: boolean;
+  /** Reached directly over the LAN rather than through the server. */
+  lan: boolean;
 }
 
 export interface VoiceSettings {
@@ -267,6 +276,8 @@ export const api = {
   connectionDirect: () => invoke<boolean>("connection_direct"),
   login: (server: string, username: string, password: string) =>
     invoke<User>("login", { server, username, password }),
+  resetPassword: (server: string, invite: string, password: string) =>
+    invoke<User>("reset_password", { server, invite, password }),
   register: (server: string, username: string, password: string, invite: string) =>
     invoke<User>("register", { server, username, password, invite }),
   logout: () => invoke<void>("logout"),
@@ -297,6 +308,9 @@ export const api = {
   createGame: (slug: string, title: string) => invoke<GameDetail>("create_game", { slug, title }),
   updateGame: (slug: string, changes: GameChanges) => invoke<GameDetail>("update_game", { slug, changes }),
   deleteVersion: (slug: string, version: string) => invoke<void>("delete_version", { slug, version }),
+  collaborators: (slug: string) => invoke<Collaborators>("collaborators", { slug }),
+  addCollaborator: (slug: string, username: string) => invoke<Collaborators>("add_collaborator", { slug, username }),
+  removeCollaborator: (slug: string, username: string) => invoke<void>("remove_collaborator", { slug, username }),
   listTokens: () => invoke<TokenInfo[]>("list_tokens"),
   createToken: (name: string, game: string | null) => invoke<{ token: string; info: TokenInfo }>("create_token", { name, game }),
   revokeToken: (id: number) => invoke<void>("revoke_token", { id }),

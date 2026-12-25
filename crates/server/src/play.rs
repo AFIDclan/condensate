@@ -22,7 +22,7 @@ use crate::auth::{authenticate, AuthUser};
 use crate::error::{not_found, ApiResult};
 use crate::feedback::{create_session, Recorder};
 use crate::hub::broadcast_presence;
-use crate::routes::games::visible_to;
+use crate::routes::games::find_game;
 use crate::routes::social::friend_ids;
 use crate::state::AppState;
 
@@ -54,6 +54,10 @@ struct Conn {
     voice: bool,
     /// Include this player's voice in feedback recordings.
     recorded: bool,
+    /// Where members on the same LAN can reach this one: addresses and certificate.
+    lan: Option<(Vec<String>, String)>,
+    /// Members this one reaches over the LAN; they're left out of its broadcasts and voice.
+    direct: HashSet<u32>,
 }
 
 struct Lobby {
@@ -169,10 +173,24 @@ impl Inner {
         }
     }
 
+    /// Tell `conn` and the other members of its lobby about each other's LAN offers.
+    fn introduce(&mut self, conn: u64) {
+        let Some(c) = self.conns.get(&conn) else { return };
+        let (Some((lobby_id, me)), Some(mine)) = (c.lobby.clone(), c.lan.clone()) else { return };
+        let Some(lobby) = self.lobbies.get(&lobby_id) else { return };
+        let others: Vec<(u32, u64)> = lobby.members.iter().filter(|(m, _)| **m != me).map(|(m, c)| (*m, *c)).collect();
+        for (member, other) in others {
+            let Some((addrs, cert)) = self.conns.get(&other).and_then(|c| c.lan.clone()) else { continue };
+            self.event(conn, &PlayEvent::LanPeer { member, addrs, cert });
+            self.event(other, &PlayEvent::LanPeer { member: me, addrs: mine.0.clone(), cert: mine.1.clone() });
+        }
+    }
+
     /// Take a connection out of its lobby, telling the others. When the host leaves the lobby
     /// closes. Returns the users whose presence may have changed.
     fn leave(&mut self, conn: u64) -> Vec<i64> {
         let Some((lobby_id, member)) = self.conns.get_mut(&conn).and_then(|c| c.lobby.take()) else { return vec![] };
+        self.conns.get_mut(&conn).unwrap().direct.clear();
         let mut affected: Vec<i64> = self.user_of(conn).into_iter().collect();
         if member == 1 {
             let Some(lobby) = self.lobbies.remove(&lobby_id) else { return affected };
@@ -182,6 +200,7 @@ impl Inner {
             for other in lobby.others(1) {
                 if let Some(c) = self.conns.get_mut(&other) {
                     c.lobby = None;
+                    c.direct.clear();
                     affected.push(c.user_id);
                 }
                 self.event(other, &PlayEvent::LobbyClosed { reason: "host_left".into() });
@@ -260,7 +279,10 @@ impl Play {
             _ => {}
         }
         let targets = match target {
-            0 => lobby.others(me),
+            0 => {
+                let direct = &g.conns[&conn].direct;
+                lobby.members.iter().filter(|(m, _)| **m != me && !direct.contains(m)).map(|(_, c)| *c).collect()
+            }
             t if t != me => lobby.members.get(&t).copied().into_iter().collect(),
             _ => vec![],
         };
@@ -285,7 +307,12 @@ fn relay_voice(g: &mut Inner, conn: u64, lobby_id: &str, me: u32, frame: Bytes) 
     if let (Some(rec), true) = (&lobby.feedback, recorded) {
         g.recorder.frame(rec.session.clone(), user, frame.slice(PACKET_HEADER..));
     }
-    let targets: Vec<u64> = lobby.others(me).into_iter().filter(|t| g.conns.get(t).is_some_and(|c| c.voice)).collect();
+    let targets: Vec<u64> = lobby
+        .members
+        .iter()
+        .filter(|(m, t)| **m != me && !c.direct.contains(m) && g.conns.get(t).is_some_and(|c| c.voice))
+        .map(|(_, t)| *t)
+        .collect();
     let mut out = BytesMut::from(&frame[..]);
     out[0..4].copy_from_slice(&me.to_le_bytes());
     let out = out.freeze();
@@ -333,9 +360,8 @@ pub struct PlayQuery {
 
 /// A game the user can see, by id.
 async fn visible_game(st: &AppState, slug: &str, user: &AuthUser) -> ApiResult<Option<PresenceGame>> {
-    let row: Option<(String, String, i64, String)> =
-        sqlx::query_as("SELECT slug, title, owner_id, visibility FROM games WHERE slug = ?").bind(slug).fetch_optional(&st.db).await?;
-    Ok(row.filter(|(_, _, owner, vis)| visible_to(*owner, vis, user)).map(|(slug, title, _, _)| PresenceGame { slug, title }))
+    let game = find_game(&st.db, slug, user.id).await?;
+    Ok(game.filter(|g| g.visible_to(user.is_admin)).map(|g| PresenceGame { slug: g.slug, title: g.title }))
 }
 
 /// `GET /api/v1/play?token=...&game=<id>`: one connection per running game. Without `game`, a
@@ -356,11 +382,11 @@ async fn run(st: AppState, user: AuthUser, me: PlayUser, game: Option<PresenceGa
     let user_id = user.id;
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::channel::<Message>(OUTBOX);
-    let welcome = PlayEvent::Welcome { you: me.clone(), game: game.clone() };
+    let welcome = PlayEvent::Welcome { you: me.clone(), game: game.clone(), lan: true };
     let conn = st.play.with(|g| {
         g.next_conn += 1;
         let id = g.next_conn;
-        g.conns.insert(id, Conn { user_id, user: me, game, tx: Some(tx), lobby: None, voice: false, recorded: true });
+        g.conns.insert(id, Conn { user_id, user: me, game, tx: Some(tx), lobby: None, voice: false, recorded: true, lan: None, direct: HashSet::new() });
         g.event(id, &welcome);
         id
     });
@@ -403,6 +429,34 @@ async fn handle(st: &AppState, conn: u64, user: &AuthUser, cmd: PlayCommand) {
     let user_id = user.id;
     match cmd {
         PlayCommand::Ping => {}
+
+        PlayCommand::Lan { mut addrs, cert } => {
+            // Only plain addresses, so nobody's app can be pointed at anything else.
+            addrs.retain(|a| a.parse::<std::net::SocketAddr>().is_ok());
+            addrs.truncate(MAX_LAN_ADDRS);
+            if cert.len() != 64 || !cert.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return play.error(conn, None, "that isn't a certificate fingerprint");
+            }
+            play.with(|g| {
+                g.conns.get_mut(&conn).unwrap().lan = Some((addrs, cert));
+                g.introduce(conn);
+            });
+        }
+
+        PlayCommand::Route { member, direct, link, acked } => play.with(|g| {
+            let Some((lobby_id, me)) = g.conns[&conn].lobby.clone() else { return };
+            let Some(target) = g.lobbies.get(&lobby_id).and_then(|l| l.members.get(&member)).copied() else { return };
+            if member == me || g.conns.get(&target).map_or(true, |t| t.lan.is_none()) {
+                return;
+            }
+            let set = &mut g.conns.get_mut(&conn).unwrap().direct;
+            if direct {
+                set.insert(member);
+            } else {
+                set.remove(&member);
+            }
+            g.event(target, &PlayEvent::Route { member: me, direct, link, acked });
+        }),
 
         PlayCommand::Voice { rid, on } => play.with(|g| {
             g.conns.get_mut(&conn).unwrap().voice = on;
@@ -481,6 +535,7 @@ async fn handle(st: &AppState, conn: u64, user: &AuthUser, cmd: PlayCommand) {
                         g.event(other, &PlayEvent::MemberJoined { member: m.clone() });
                     }
                 }
+                g.introduce(conn);
                 affected.push(user_id);
                 Ok(affected)
             });

@@ -112,6 +112,7 @@ export function VoiceDock() {
                   {m.you && <span className="dim"> (you)</span>}
                   {m.id === 1 && <span className="dim"> · host</span>}
                 </span>
+                {m.lan && <span className="voice-tag" title="Connected directly over your local network">LAN</span>}
                 {recording && !m.recorded && <span className="voice-tag" title="Not included in the recording">not recorded</span>}
               </div>
             ))}

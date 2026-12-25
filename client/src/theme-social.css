@@ -75,6 +75,12 @@
 .version-list { display: flex; flex-direction: column; }
 .version-row { display: grid; grid-template-columns: 90px 210px 1fr 32px; gap: 14px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--edge); }
 .version-row b { font-family: var(--display); font-weight: 400; font-size: 22px; letter-spacing: 0.03em; }
+.people-list .version-row { grid-template-columns: 1fr auto 32px; }
+.people-list .version-row b { font: inherit; font-weight: 600; letter-spacing: 0; }
+.people-list + .row { margin-top: 14px; }
+.collab-add { display: flex; gap: 10px; margin-top: 16px; }
+.collab-add input { flex: 1; max-width: 280px; background: #0b0b0d; border: 1px solid var(--edge); border-radius: 8px; padding: 9px 12px; }
+.collab-add input:focus { border-color: var(--accent); }
 .version-log { color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .token-fresh { display: flex; align-items: center; gap: 12px; padding: 12px; margin-bottom: 10px; background: rgba(92, 200, 255, 0.08); border: 1px solid rgba(92, 200, 255, 0.3); border-radius: 8px; flex-wrap: wrap; }
 .snippet { background: #0b0b0d; border: 1px solid var(--edge); border-radius: 8px; padding: 14px 16px; font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px; line-height: 1.6; color: var(--soft); user-select: text; overflow-x: auto; margin: 10px 0 0; }

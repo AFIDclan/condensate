@@ -17,6 +17,8 @@ The Condensate app installs the `condensate` command and shares its login with i
    CONDENSATE_TOKEN=cdp_...
    ```
 
+**Working on a game together:** the owner adds people under **Studio → the game → Collaborators**, or with `condensate game collaborators my-game --add bob`. They can then publish the game, edit its store page, and pull and push its source (`condensate git clone my-game`) with their own login or their own publish tokens.
+
 ## condensate.toml (keep in the game's repo)
 
 ```toml
@@ -101,6 +103,8 @@ Condensate provides lobbies, friend invites and a relay for game traffic, so a g
 The host is peer 1, as with ENet, so RPCs, `MultiplayerSpawner` and `MultiplayerSynchronizer` work unchanged. See `sdk/godot/addons/condensate/README.md` for the full API.
 
 Voice chat comes free: the Condensate app runs it for everyone in a lobby. For playtests, the host can record feedback, which saves transcribed voice chat plus screenshots players take with F12. Pull a recording with `condensate feedback pull <game>`. See [FEEDBACK.md](FEEDBACK.md).
+
+**JavaScript and React:** install the package from the server, `<server>/download/condensate-js.tgz`, and put `<CondensateProvider gameId="my-game">` around the game. `useCondensate()` then has the lobby, its members and everything you can do, and `useMessage()` receives other players' messages. Condensate launches programs, so ship the game in Electron or Tauri. See `sdk/js/README.md` for the full API and the setup for each.
 
 **Other engines:** the protocol is a WebSocket carrying JSON messages and binary packets; see `crates/core/src/play.rs`. When Condensate launches a game, it sets three environment variables:
 - `CONDENSATE_API`

@@ -3,7 +3,9 @@
 #   1. the protocol test (scripts/play-test.mjs): lobbies, invites, relay, kick, voice, feedback
 #      recordings and voice rooms;
 #   2. with APP=/path/to/condensate-client: the same through a headless copy of the desktop app
-#      (its local game API), logged in as alice. Needs xvfb-run and dbus-run-session;
+#      (its local game API), logged in as alice. Needs xvfb-run and dbus-run-session. Then a
+#      second copy logged in as bob, playing over the LAN with games that use the JavaScript SDK
+#      (scripts/lan-test.mjs);
 #   3. with GODOT=/path/to/godot (4.3+): three headless copies of the Godot addon's self-test
 #      playing together through the server.
 # With DIRECT=1 the server also serves its direct address (TLS, self-signed) on another port; the
@@ -33,7 +35,7 @@ fi
 CONDENSATE_BIND="127.0.0.1:$PORT" CONDENSATE_DATA_DIR="$WORK/server" \
   "$BIN/condensate-server" serve >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
-for _ in $(seq 50); do curl -sf "$CONDENSATE_SERVER/" >/dev/null && break; sleep 0.1; done
+for _ in $(seq 300); do curl -sf "$CONDENSATE_SERVER/" >/dev/null && break; sleep 0.1; done
 
 # Each user gets their own config folder, so their own login.
 cs() { XDG_CONFIG_HOME="$WORK/$1" "$BIN/condensate" "${@:2}"; }
@@ -54,21 +56,26 @@ cs alice game create "$GAME" --title "Condensate Demo" >/dev/null
 befriend alice bob
 befriend alice carol
 
+# Start a headless copy of the desktop app for a user, with its own folders. Sets APP_FILE.
+start_app() {
+  local dir="$WORK/app-$1"
+  mkdir -p "$dir/com.condensate.app"
+  printf '{"server":"%s","token":"%s","username":"%s"}' "$CONDENSATE_SERVER" "$(token "$1")" "$1" \
+    >"$dir/com.condensate.app/settings.json"
+  XDG_CONFIG_HOME="$dir" XDG_DATA_HOME="$dir-data" dbus-run-session -- xvfb-run -a "$APP" >"$WORK/app-$1.log" 2>&1 &
+  APP_FILE="$dir/com.condensate.app/game-api.json"
+  for _ in $(seq 100); do [ -f "$APP_FILE" ] && break; sleep 0.2; done
+  [ -f "$APP_FILE" ] || { echo "FAIL: the app didn't write game-api.json"; cat "$WORK/app-$1.log"; exit 1; }
+}
+
 APP_FILE=""
 if [ -n "${APP:-}" ]; then
   echo "== starting the desktop app as alice"
-  mkdir -p "$WORK/app/com.condensate.app"
-  printf '{"server":"%s","token":"%s","username":"alice"}' "$CONDENSATE_SERVER" "$(token alice)" \
-    >"$WORK/app/com.condensate.app/settings.json"
   # The app's "microphone": 3 s of silence, then a sentence (synthesised by ffmpeg's flite).
   ffmpeg -loglevel error -f lavfi -i "anullsrc=r=16000:cl=mono:d=3" \
     -f lavfi -i "flite=text='The jump on the second level is way too hard. I keep falling into the water.'" \
     -filter_complex "[0][1]concat=n=2:v=0:a=1" -ar 48000 -ac 1 "$WORK/speech.wav"
-  CONDENSATE_VOICE_TEST_INPUT="$WORK/speech.wav" XDG_CONFIG_HOME="$WORK/app" XDG_DATA_HOME="$WORK/appdata" \
-    dbus-run-session -- xvfb-run -a "$APP" >"$WORK/app.log" 2>&1 &
-  APP_FILE="$WORK/app/com.condensate.app/game-api.json"
-  for _ in $(seq 100); do [ -f "$APP_FILE" ] && break; sleep 0.2; done
-  [ -f "$APP_FILE" ] || { echo "FAIL: the app didn't write game-api.json"; cat "$WORK/app.log"; exit 1; }
+  CONDENSATE_VOICE_TEST_INPUT="$WORK/speech.wav" start_app alice
 fi
 
 if [ -n "${DIRECT:-}" ]; then
@@ -88,6 +95,14 @@ fi
 
 echo "== protocol"
 node scripts/play-test.mjs "$CONDENSATE_SERVER" "$GAME" "$(token alice)" "$(token bob)" "$(token carol)" $APP_FILE
+
+if [ -n "${APP:-}" ]; then
+  echo "== LAN, with the JavaScript SDK"
+  [ -f sdk/js/dist/index.js ] || (cd sdk/js && npm ci --no-audit --no-fund --loglevel=error && npm run -s build)
+  ALICE_APP="$APP_FILE"
+  start_app bob
+  node scripts/lan-test.mjs "$CONDENSATE_SERVER" "$SERVER_PID" "$GAME" "$(token carol)" "$ALICE_APP" "$APP_FILE"
+fi
 
 if [ -z "${GODOT:-}" ]; then
   echo "== Godot: skipped (set GODOT=/path/to/godot to run it)"

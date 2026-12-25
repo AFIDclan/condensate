@@ -14,7 +14,7 @@ trap 'kill $SERVER_PID 2>/dev/null || true; rm -rf "$WORK"' EXIT
 CONDENSATE_BIND="127.0.0.1:$PORT" CONDENSATE_DATA_DIR="$WORK/server" \
   "$BIN/condensate-server" serve >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
-for _ in $(seq 50); do curl -sf "$CONDENSATE_SERVER/" >/dev/null && break; sleep 0.1; done
+for _ in $(seq 300); do curl -sf "$CONDENSATE_SERVER/" >/dev/null && break; sleep 0.1; done
 
 cs() { "$BIN/condensate" "$@"; }
 
@@ -28,6 +28,16 @@ XDG_CONFIG_HOME="$WORK/bob" cs register bob --invite "$INVITE"
 if XDG_CONFIG_HOME="$WORK/carol" cs register carol --invite "$INVITE" 2>/dev/null; then
   echo "FAIL: invite was reusable"; exit 1
 fi
+# Forgot password: the invite code an account was made with sets a new one; an unused or unknown code doesn't.
+SPARE=$(XDG_CONFIG_HOME="$WORK/bob" cs invite create)
+if CONDENSATE_PASSWORD="another new password" XDG_CONFIG_HOME="$WORK/x" cs reset-password --invite "$SPARE" 2>/dev/null; then
+  echo "FAIL: an unused invite reset a password"; exit 1
+fi
+CONDENSATE_PASSWORD="bob's new password" XDG_CONFIG_HOME="$WORK/bob2" cs reset-password --invite "$INVITE" | grep -q "logged in as bob" \
+  || { echo "FAIL: reset with the invite code"; exit 1; }
+if XDG_CONFIG_HOME="$WORK/bob" cs whoami 2>/dev/null; then echo "FAIL: old session survived the reset"; exit 1; fi
+if XDG_CONFIG_HOME="$WORK/bob3" cs login bob 2>/dev/null; then echo "FAIL: old password still works"; exit 1; fi
+CONDENSATE_PASSWORD="bob's new password" XDG_CONFIG_HOME="$WORK/bob" cs login bob >/dev/null
 cs login alice
 
 echo "== publish v1"
@@ -187,6 +197,42 @@ expect 403 -u "bob:$BOB" "$HREF"
 expect 404 -u "alice:$ALICE" "$CONDENSATE_SERVER/git/nope.git/info/lfs/objects/$OID"
 curl -s -H 'X-Forwarded-Proto: https' -H 'Host: games.example' -u "alice:$ALICE" -H 'Content-Type: application/vnd.git-lfs+json' \
   -d "{\"operation\":\"download\",\"objects\":[{\"oid\":\"$OID\",\"size\":1}]}" "$URL/info/lfs/objects/batch" | grep -q 'https://games.example/git/demo.git/' || fail "links behind a proxy"
+
+echo "== collaborators"
+as_bob() { CONDENSATE_PASSWORD="bob's new password" XDG_CONFIG_HOME="$WORK/bob" cs "$@"; }
+if as_bob push --config "$WORK/condensate.toml" -m "Not yet" 2>/dev/null; then fail "bob published alice's game"; fi
+if as_bob game collaborators demo 2>/dev/null; then fail "bob saw who works on alice's game"; fi
+if as_bob game collaborators demo --add bob 2>/dev/null; then fail "bob added himself"; fi
+if cs game collaborators demo --add nobody 2>/dev/null; then fail "added someone who doesn't exist"; fi
+if cs game collaborators demo --add alice 2>/dev/null; then fail "added the owner"; fi
+cs game collaborators demo --add bob 2>/dev/null | grep -q '^bob .*collaborator' || fail "bob isn't listed"
+api "$ALICE" PATCH /games/demo -d '{"visibility":"private"}' >/dev/null # collaborators see private games
+as_bob game mine | grep -q '^demo ' || fail "the game isn't among bob's"
+as_bob push --config "$WORK/condensate.toml" -m "Bob's release" --version 2.0.0 >/dev/null
+as_bob pull demo "$WORK/install" >/dev/null
+as_bob game library | grep -q '^demo ' || fail "a private game left the collaborator's library"
+as_bob game edit demo --summary "Edited by bob" >/dev/null
+as_bob game delete-version demo 1.0.0 >/dev/null
+api "$BOB" GET /games/demo/feedback >/dev/null || fail "bob can't see feedback"
+expect 200 -u "bob:$BOB" "$REFS"
+export XDG_CONFIG_HOME="$WORK/bob"
+(cd "$WORK" && cs git clone demo bobs 2>/dev/null)
+echo "# bob" >>"$WORK/bobs/main.gd"; git -C "$WORK/bobs" commit -qam "Bob's change"; git -C "$WORK/bobs" push -q
+expect 200 -u "bob:$BOB" "$HREF" # large files too
+export XDG_CONFIG_HOME="$WORK/config"
+git -C "$SRC" pull -q && grep -q '^# bob' "$SRC/main.gd" || fail "alice didn't get bob's push"
+if as_bob game collaborators demo --add bob 2>/dev/null; then fail "a collaborator added people"; fi
+BOBTOKEN=$(as_bob token create --name agent --game demo 2>/dev/null)
+CONDENSATE_TOKEN="$BOBTOKEN" XDG_CONFIG_HOME="$WORK/agent" cs game edit demo --summary "By bob's agent" >/dev/null || fail "a collaborator's publish token"
+cs game collaborators demo --remove bob >/dev/null 2>&1
+api "$ALICE" PATCH /games/demo -d '{"visibility":"public"}' >/dev/null
+expect 403 -u "bob:$BOB" "$REFS"
+expect 403 -u "bob:$BOB" "$HREF"
+if as_bob push --config "$WORK/condensate.toml" -m "Too late" 2>/dev/null; then fail "bob published after being removed"; fi
+if CONDENSATE_TOKEN="$BOBTOKEN" XDG_CONFIG_HOME="$WORK/agent" cs game edit demo --summary "Too late" 2>/dev/null; then fail "a removed collaborator's token still works"; fi
+cs game collaborators demo --add bob >/dev/null 2>&1
+as_bob game collaborators demo --remove bob >/dev/null 2>&1 || fail "bob couldn't leave"
+expect 403 -u "bob:$BOB" "$REFS"
 
 echo "== delete version + gc"
 cs game delete-version demo 0.1.0

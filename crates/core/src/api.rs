@@ -58,6 +58,13 @@ pub struct LoginRequest {
     pub password: String,
 }
 
+/// Forgot password: the invite code the account was created with stands in for the old password.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResetPasswordRequest {
+    pub invite_code: String,
+    pub new_password: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthResponse {
     pub token: String,
@@ -96,7 +103,7 @@ pub struct Invite {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateTokenRequest {
     pub name: String,
-    /// Restrict the token to publishing one game (slug). `None` = any game you own.
+    /// Restrict the token to publishing one game (slug). `None` = any game you own or collaborate on.
     pub game: Option<String>,
 }
 
@@ -180,6 +187,15 @@ pub struct VersionInfo {
     pub created_at: i64,
     pub published_by: Option<String>,
     pub platforms: Vec<String>,
+}
+
+/// Who works on a game. Collaborators can publish, edit the store page, read feedback and use the
+/// source; only the owner (`can_manage`) can add or remove people.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Collaborators {
+    pub owner: User,
+    pub collaborators: Vec<User>,
+    pub can_manage: bool,
 }
 
 // ---- publishing -----------------------------------------------------------------------------

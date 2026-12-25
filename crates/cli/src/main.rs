@@ -53,6 +53,11 @@ enum Command {
     },
     /// Log in (also logs in the desktop app). Password from CONDENSATE_PASSWORD or a prompt.
     Login { username: String },
+    /// Forgot your password: set a new one with the invite code your account was created with
+    ResetPassword {
+        #[arg(long)]
+        invite: String,
+    },
     /// Log out (also logs out the desktop app)
     Logout,
     /// Show who you are logged in as
@@ -200,8 +205,21 @@ enum GameCmd {
     },
     /// Delete one version of a game
     DeleteVersion { slug: String, version: String },
-    /// Games you own, including unreleased ones
+    /// Games you own or collaborate on, including unreleased ones
     Mine,
+    /// Who works on a game; add or remove people with --add and --remove
+    ///
+    /// Collaborators can publish versions, edit the store page, read feedback recordings, and
+    /// pull and push the source. Only the owner can add people.
+    Collaborators {
+        slug: String,
+        /// Give this user access
+        #[arg(long, value_name = "USERNAME")]
+        add: Vec<String>,
+        /// Take this user's access away (or your own, to leave the game)
+        #[arg(long, value_name = "USERNAME")]
+        remove: Vec<String>,
+    },
     /// Show one game
     Info { slug: String },
     /// Search the store
@@ -340,6 +358,13 @@ async fn run() -> Result<()> {
             let resp = client.login(&LoginRequest { username, password: pw }).await?;
             save_session(&client, &resp)?;
             ctx.print(&resp.user, || println!("Logged in as {}", resp.user.username));
+        }
+        Command::ResetPassword { invite } => {
+            let client = ctx.anon_client()?;
+            let pw = password("Choose a new password: ")?;
+            let resp = client.reset_password(&ResetPasswordRequest { invite_code: invite, new_password: pw }).await?;
+            save_session(&client, &resp)?;
+            ctx.print(&resp.user, || println!("Password changed; logged in as {}", resp.user.username));
         }
         Command::Logout => {
             if let (Some(server), Some(token)) = (&ctx.login.server, &ctx.login.token) {
@@ -571,6 +596,27 @@ async fn game_cmd(ctx: &Ctx, cmd: GameCmd) -> Result<()> {
         GameCmd::Mine => {
             let games = client.my_games().await?;
             ctx.print(&games, || print_games(&games));
+        }
+        GameCmd::Collaborators { slug, add, remove } => {
+            for username in &add {
+                client.add_collaborator(&slug, username).await?;
+                eprintln!("Added {username}. They can publish {slug} and use its source: condensate git clone {slug}");
+            }
+            for username in &remove {
+                client.remove_collaborator(&slug, username).await?;
+                eprintln!("Removed {username}");
+            }
+            // Someone who just left the game can't see the list any more.
+            let list = match client.collaborators(&slug).await {
+                Err(_) if !remove.is_empty() => return Ok(()),
+                list => list?,
+            };
+            ctx.print(&list, || {
+                println!("{:<20} owner", list.owner.username);
+                for u in &list.collaborators {
+                    println!("{:<20} collaborator", u.username);
+                }
+            });
         }
         GameCmd::Info { slug } => {
             let game = client.game(&slug).await?;

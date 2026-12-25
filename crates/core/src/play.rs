@@ -7,8 +7,8 @@
 //!
 //! A game connects to the Condensate app on its own PC (see "Game connection" below). The app
 //! logs it in and forwards everything to the server's `/api/v1/play` socket, so a game never
-//! sees the player's login token. Because the app sits in the middle, it can later route packets
-//! over faster paths (direct between players, or a UDP relay) without games changing.
+//! sees the player's login token. Because the app sits in the middle, it can route packets over
+//! faster paths without games changing: see "LAN links" below.
 //!
 //! On either socket, text frames are JSON control messages ([`PlayCommand`] from the game,
 //! [`PlayEvent`] to it). Binary frames are game packets with a 6-byte header:
@@ -18,9 +18,10 @@
 //! ```
 //!
 //! Sending, `peer` is the lobby member to send to (0 = everyone else in the lobby). Receiving,
-//! it is the member who sent the packet. `mode` is a [`TransferMode`] value. Packets are
-//! delivered in order; over the TCP relay even "unreliable" ones arrive, but they may be dropped
-//! when a player's connection falls behind.
+//! it is the member who sent the packet. `mode` is a [`TransferMode`] value. Reliable packets
+//! from one member arrive in the order they were sent, and so do unreliable ones on the same
+//! channel, but an unreliable packet can overtake a reliable one. Over the server's TCP relay even
+//! "unreliable" packets arrive, but they may be dropped when a player's connection falls behind.
 //!
 //! Two more `mode` values are used between the app and the server, never by games' own packets:
 //!
@@ -50,6 +51,20 @@
 //! with `game` set. Everyone's voice in the room goes into the recording, and the app uploads F12
 //! screenshots from that game's connections on each member's PC (it tells those games with
 //! [`PlayEvent::RoomFeedback`], so they show that recording is on).
+//!
+//! ## LAN links
+//!
+//! The apps of two lobby members on the same local network send packets straight to each other.
+//! Every pair of members picks its own route, so in a lobby of mostly LAN players and one remote
+//! player, only the remote player's traffic goes through the server.
+//!
+//! When `welcome` says `lan`, the app offers its LAN addresses and certificate
+//! ([`PlayCommand::Lan`]). The server introduces every two members of a lobby that made an offer
+//! ([`PlayEvent::LanPeer`]), and their apps try to connect (crate `condensate-lan`). The sender
+//! announces each switch between the routes with [`PlayCommand::Route`], which the server passes
+//! on in order with the relayed packets, so nothing is lost, repeated or reordered when a link
+//! comes up or dies. While `direct`, the server also leaves that member out of the sender's
+//! broadcasts and voice. Games never see any of these messages.
 //!
 //! Lobby members are numbered per lobby: the host (whoever created it) is always 1 and everyone
 //! else gets 2, 3, ... in join order. When the host leaves, the lobby closes. This matches
@@ -82,6 +97,8 @@ pub const MODE_VOICE: u8 = 3;
 pub const MODE_SCREENSHOT: u8 = 4;
 /// Samples per voice frame: 20 ms at 48 kHz.
 pub const VOICE_FRAME: usize = 960;
+/// Most addresses in a LAN offer.
+pub const MAX_LAN_ADDRS: usize = 8;
 /// Written by the app to its config folder: `{"api": "ws://127.0.0.1:<port>/", "token": "..."}`.
 /// Lets games run from an editor connect without being launched by Condensate.
 pub const GAME_API_FILE: &str = "game-api.json";
@@ -193,6 +210,26 @@ pub enum PlayCommand {
         rid: Option<u64>,
         on: bool,
     },
+    /// Sent by the app, not games: where other members on the same LAN can reach it. Replaces
+    /// any earlier offer.
+    Lan {
+        /// `ip:port` (UDP), best first.
+        addrs: Vec<String>,
+        /// Hex BLAKE3 of the app's certificate (DER).
+        cert: String,
+    },
+    /// Sent by the app, not games: packets for `member` go over a LAN link from here on
+    /// (`direct`), or through the server again. Passed on to them as [`PlayEvent::Route`].
+    Route {
+        member: u32,
+        direct: bool,
+        /// The link's id.
+        link: u64,
+        /// When going back to the server: how many of the link's reliable packets are known to
+        /// have arrived. The rest follow through the server.
+        #[serde(default)]
+        acked: u64,
+    },
     /// Keepalive; the connection closes after 90 seconds of silence.
     Ping,
 }
@@ -210,6 +247,9 @@ pub enum PlayEvent {
         you: PlayUser,
         #[serde(default)]
         game: Option<PresenceGame>,
+        /// The server introduces members on the same LAN (see "LAN links" in the module docs).
+        #[serde(default)]
+        lan: bool,
     },
     /// A request with nothing else to report succeeded.
     Ok {
@@ -258,6 +298,11 @@ pub enum PlayEvent {
         #[serde(default)]
         by: String,
     },
+    /// To the app, not games: another member that might be on the same LAN. Only sent to
+    /// connections that made an offer themselves.
+    LanPeer { member: u32, addrs: Vec<String>, cert: String },
+    /// To the app, not games: see [`PlayCommand::Route`]. `member` is who sent it.
+    Route { member: u32, direct: bool, link: u64, acked: u64 },
     /// Feedback recording started (`session` is set) or stopped (`session` is null).
     Feedback {
         session: Option<String>,

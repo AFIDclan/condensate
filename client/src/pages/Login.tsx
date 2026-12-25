@@ -6,7 +6,7 @@ import { Wordmark } from "../App";
 const DEFAULT_SERVER = "https://oort-cloud.tail4b4a9d.ts.net";
 
 export default function Login({ server: initialServer, onDone }: { server: string; onDone: () => void }) {
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [mode, setMode] = useState<"login" | "register" | "reset">("login");
   const [server, setServer] = useState(initialServer || DEFAULT_SERVER);
   const [showServer, setShowServer] = useState(false);
   const [username, setUsername] = useState("");
@@ -21,6 +21,7 @@ export default function Login({ server: initialServer, onDone }: { server: strin
     setError(null);
     try {
       if (mode === "login") await api.login(server, username, password);
+      else if (mode === "reset") await api.resetPassword(server, invite, password);
       else await api.register(server, username, password, invite);
       onDone();
     } catch (err) {
@@ -43,18 +44,31 @@ export default function Login({ server: initialServer, onDone }: { server: strin
             Create account
           </button>
         </div>
+        {mode === "reset" ? (
+          <>
+            <p className="login-note">
+              Type the invite code you made your account with. The friend who invited you can find it on their Account
+              page, beside your name.
+            </p>
+            <label className="field">
+              Invite code
+              <input value={invite} onChange={(e) => setInvite(e.target.value)} placeholder="XXXX-XXXX-XXXX" autoFocus required />
+            </label>
+          </>
+        ) : (
+          <label className="field">
+            Username
+            <input value={username} onChange={(e) => setUsername(e.target.value)} autoFocus autoComplete="username" required />
+          </label>
+        )}
         <label className="field">
-          Username
-          <input value={username} onChange={(e) => setUsername(e.target.value)} autoFocus autoComplete="username" required />
-        </label>
-        <label className="field">
-          Password
+          {mode === "reset" ? "New password" : "Password"}
           <input
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             autoComplete={mode === "login" ? "current-password" : "new-password"}
-            minLength={mode === "register" ? 8 : undefined}
+            minLength={mode === "login" ? undefined : 8}
             required
           />
         </label>
@@ -72,8 +86,21 @@ export default function Login({ server: initialServer, onDone }: { server: strin
         )}
         {error && <div className="error">{error}</div>}
         <button className="btn" disabled={busy}>
-          <span>{busy ? "…" : mode === "login" ? "Log in" : "Create account"}</span>
+          <span>{busy ? "…" : mode === "login" ? "Log in" : mode === "reset" ? "Set new password" : "Create account"}</span>
         </button>
+        {mode !== "register" && (
+          <button
+            type="button"
+            className="server-link"
+            onClick={() => {
+              setMode(mode === "reset" ? "login" : "reset");
+              setPassword("");
+              setError(null);
+            }}
+          >
+            {mode === "reset" ? "Back to log in" : "Forgot password?"}
+          </button>
+        )}
         {!showServer && (
           <button type="button" className="server-link" onClick={() => setShowServer(true)}>
             Server: {server.replace(/^https?:\/\//, "")}

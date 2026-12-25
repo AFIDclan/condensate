@@ -31,6 +31,7 @@ use tokio::sync::mpsc;
 use crate::auth::AuthUser;
 use crate::db::now;
 use crate::error::{bad_request, forbidden, not_found, ApiResult};
+use crate::routes::games::{find_game, WORKS_ON};
 use crate::state::AppState;
 
 /// A pause longer than this ends a stretch of talking. The app keeps sending for a moment after
@@ -399,12 +400,16 @@ fn strip_markers(text: &str) -> String {
 
 // ---- routes ------------------------------------------------------------------------------------
 
-/// The session, if this user may read it (the game's owner, or an admin).
-async fn owned_session(st: &AppState, user: &AuthUser, id: &str) -> ApiResult<i64> {
-    let owner: Option<i64> =
-        sqlx::query_scalar("SELECT g.owner_id FROM feedback_sessions s JOIN games g ON g.id = s.game_id WHERE s.id = ?").bind(id).fetch_optional(&st.db).await?;
-    match owner {
-        Some(o) if o == user.id || user.is_admin => Ok(o),
+/// Whether this user may read the session: the game's owner and collaborators, or an admin.
+async fn owned_session(st: &AppState, user: &AuthUser, id: &str) -> ApiResult<()> {
+    let works_on: Option<bool> =
+        sqlx::query_scalar(&format!("SELECT {WORKS_ON} FROM feedback_sessions s JOIN games g ON g.id = s.game_id WHERE s.id = ?2"))
+            .bind(user.id)
+            .bind(id)
+            .fetch_optional(&st.db)
+            .await?;
+    match works_on {
+        Some(w) if w || user.is_admin => Ok(()),
         _ => Err(not_found("no such feedback recording")),
     }
 }
@@ -476,13 +481,12 @@ async fn detail(db: &SqlitePool, id: &str) -> ApiResult<FeedbackDetail> {
     })
 }
 
-/// `GET /games/{slug}/feedback`: the game's recordings, newest first (owner only).
+/// `GET /games/{slug}/feedback`: the game's recordings, newest first (owner and collaborators only).
 pub async fn list(State(st): State<AppState>, user: AuthUser, UrlPath(slug): UrlPath<String>) -> ApiResult<Json<Vec<FeedbackSummary>>> {
-    let owner: Option<i64> = sqlx::query_scalar("SELECT owner_id FROM games WHERE slug = ?").bind(&slug).fetch_optional(&st.db).await?;
-    match owner {
-        Some(o) if o == user.id || user.is_admin => {}
-        Some(_) => return Err(forbidden("only the game's owner can see its feedback")),
-        None => return Err(not_found(format!("no game called {slug}"))),
+    match find_game(&st.db, &slug, user.id).await? {
+        Some(g) if g.works_on || user.is_admin => {}
+        Some(g) if g.visible_to(user.is_admin) => return Err(forbidden("only the game's owner and collaborators can see its feedback")),
+        _ => return Err(not_found(format!("no game called {slug}"))),
     }
     let rows: Vec<SummaryRow> = sqlx::query_as(&format!("{SUMMARY_SELECT} WHERE g.slug = ? ORDER BY s.started_at DESC")).bind(&slug).fetch_all(&st.db).await?;
     let mut out = Vec::with_capacity(rows.len());

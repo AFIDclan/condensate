@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { api, errorMessage, GameChanges, GameDetail, GameSummary, imageUrl, platformLabel, timeAgo, TokenInfo } from "../api";
+import { api, Collaborators, errorMessage, GameChanges, GameDetail, GameSummary, imageUrl, platformLabel, timeAgo, TokenInfo } from "../api";
 import { GameImage } from "../art";
 import { pickAndUploadImage, pickAndUploadImages, Spinner, useToast } from "../components";
 import { Lightbox } from "../screenshots";
 import { Icon } from "../icons";
 import { FeedbackCard } from "../feedback";
+import { useSocial } from "../social";
 
 /** Manage the games you publish: store page, artwork, versions and publish tokens. */
 export default function Studio({ server, openStorePage }: { server: string; openStorePage: (slug: string) => void }) {
@@ -61,7 +62,11 @@ export default function Studio({ server, openStorePage }: { server: string; open
       </aside>
       <div className="studio-main">
         {sel ? (
-          <Editor key={sel} slug={sel} server={server} onChanged={load} openStorePage={() => openStorePage(sel)} />
+          <Editor key={sel} slug={sel} server={server} onChanged={load} openStorePage={() => openStorePage(sel)}
+            onLeft={() => {
+              setSel(null);
+              load();
+            }} />
         ) : (
           games && (
             <div className="empty">
@@ -118,7 +123,7 @@ function NewGame({ onCancel, onCreated }: { onCancel: () => void; onCreated: (sl
   );
 }
 
-function Editor({ slug, server, onChanged, openStorePage }: { slug: string; server: string; onChanged: () => void; openStorePage: () => void }) {
+function Editor({ slug, server, onChanged, openStorePage, onLeft }: { slug: string; server: string; onChanged: () => void; openStorePage: () => void; onLeft: () => void }) {
   const toast = useToast();
   const [game, setGame] = useState<GameDetail | null>(null);
   const [form, setForm] = useState({ title: "", summary: "", description: "", visibility: "public" });
@@ -197,7 +202,7 @@ function Editor({ slug, server, onChanged, openStorePage }: { slug: string; serv
           <select value={form.visibility} onChange={(e) => setForm({ ...form, visibility: e.target.value })}>
             <option value="public">Public: in the store for everyone</option>
             <option value="unlisted">Unlisted: only people you send it to</option>
-            <option value="private">Private: only you</option>
+            <option value="private">Private: only you and collaborators</option>
           </select>
         </label>
         <div className="row">
@@ -249,12 +254,111 @@ function Editor({ slug, server, onChanged, openStorePage }: { slug: string; serv
 
       <SourceCard slug={slug} server={server} />
 
+      <CollaboratorsCard slug={slug} onLeft={onLeft} />
+
       <FeedbackCard slug={slug} />
 
       <Tokens slug={slug} />
 
       <AgentInstructions slug={slug} title={game.title} server={server} />
     </div>
+  );
+}
+
+/** Who else can publish this game and use its source. The owner adds and removes people. */
+function CollaboratorsCard({ slug, onLeft }: { slug: string; onLeft: () => void }) {
+  const toast = useToast();
+  const social = useSocial();
+  const [list, setList] = useState<Collaborators | null>(null);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api.collaborators(slug).then(setList).catch(() => {}); // an older server has none
+  }, [slug]);
+
+  if (!list) return null;
+  const { owner, collaborators, can_manage } = list;
+  const taken = [owner, ...collaborators].map((u) => u.username);
+  const suggestions = (social.friends?.friends ?? []).filter((f) => !taken.includes(f.user.username));
+
+  async function add() {
+    setBusy(true);
+    try {
+      setList(await api.addCollaborator(slug, name.trim()));
+      setName("");
+    } catch (e) {
+      toast("error", errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(username: string) {
+    const question = can_manage
+      ? `Remove ${username}? They lose access to publishing and the source right away.`
+      : "Leave this game? You lose access to publishing and the source.";
+    if (!confirm(question)) return;
+    try {
+      await api.removeCollaborator(slug, username);
+      if (can_manage) setList((l) => l && { ...l, collaborators: l.collaborators.filter((u) => u.username !== username) });
+      else onLeft();
+    } catch (e) {
+      toast("error", errorMessage(e));
+    }
+  }
+
+  return (
+    <section className="card">
+      <h2>Collaborators</h2>
+      <p className="dim">
+        Collaborators can publish versions, edit the store page, read feedback, and pull and push the source. Only the owner can add people.
+      </p>
+      <div className="version-list people-list">
+        <div className="version-row">
+          <b>{owner.display_name}</b>
+          <span className="dim small">{owner.username} · owner</span>
+        </div>
+        {collaborators.map((u) => (
+          <div key={u.id} className="version-row">
+            <b>{u.display_name}</b>
+            <span className="dim small">{u.username}</span>
+            {can_manage && (
+              <button className="mini-btn" title={`Remove ${u.username}`} onClick={() => remove(u.username)}>
+                <Icon name="trash" size={15} />
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+      {can_manage ? (
+        <form
+          className="collab-add"
+          onSubmit={(e) => {
+            e.preventDefault();
+            add();
+          }}
+        >
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Username" aria-label="Username" list={`collab-${slug}`} />
+          <datalist id={`collab-${slug}`}>
+            {suggestions.map((f) => (
+              <option key={f.user.username} value={f.user.username}>
+                {f.user.display_name}
+              </option>
+            ))}
+          </datalist>
+          <button className="plain-btn outline" disabled={busy || !name.trim()}>
+            <Icon name="plus" size={15} /> Add
+          </button>
+        </form>
+      ) : (
+        <div className="row">
+          <button className="text-btn danger" onClick={() => social.me && remove(social.me)}>
+            Leave this game
+          </button>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -272,8 +376,8 @@ function SourceCard({ slug, server }: { slug: string; server: string }) {
     <section className="card">
       <h2>Source code</h2>
       <p className="dim">
-        Keep this game's code on the Condensate server with git, including large files with Git LFS. Only you can see it, even when the game is
-        public. Git signs in with this app's login, or your Condensate username and password.
+        Keep this game's code on the Condensate server with git, including large files with Git LFS. Only you and the game's
+        collaborators can see it, even when the game is public. Git signs in with this app's login, or your Condensate username and password.
       </p>
       <pre className="snippet">{url}</pre>
       <div className="agent-actions">
@@ -384,17 +488,28 @@ Only changed data is uploaded, so publishing again after a small fix is quick.
 - condensate game edit ${slug} --screenshots art/screenshots  (replace the store screenshots with the images in a folder, in name order; --clear-screenshots removes them)
 - condensate game delete-version ${slug} <version>  (remove a broken release; players get the newest remaining one)
 - condensate git connect ${slug}  (in the game's git repo: adds the remote "condensate" for its private source repository; then git push -u condensate HEAD)
+- condensate game collaborators ${slug} --add <username>  (only if I ask: gives them full access to publish the game and use its source; --remove takes it away)
 - Put --json after \`condensate\` for machine-readable output, e.g. condensate --json push -m "..."
 
-## Multiplayer (only if I ask for it; Godot 4.3+)
-Condensate provides lobbies, friend invites and the networking, so the game needs no server of its own.
+## Multiplayer (only if I ask for it)
+Condensate provides lobbies, friend invites and the networking, so the game needs no server of its own. Players on the same network connect directly.
+Voice chat needs no code: the Condensate app runs it for everyone in the lobby.
+
+### Godot 4.3+
 1. Download ${server}/download/condensate-godot.zip and unzip it into the Godot project (it contains addons/condensate). Read addons/condensate/README.md for the full API.
 2. Enable the Condensate plugin, and set the project setting condensate/game_id to "${slug}".
 3. Host: await Condensate.create_lobby(), then multiplayer.multiplayer_peer = Condensate.create_peer(). Join: await Condensate.join_lobby(id), then create_peer() the same way.
 4. Connect Condensate.join_requested(lobby_id) to the join code: it fires when the player clicks Join on a friend or accepts an invite in Condensate.
 The host is peer 1, as with ENet, so RPCs, MultiplayerSpawner and MultiplayerSynchronizer work as usual.
-Voice chat needs no code: the Condensate app runs it for everyone in the lobby.
 Optional, for playtest feedback: set Condensate.feedback_context to a Callable that returns a Dictionary about the current moment (level, player position, ...). It's saved with every screenshot players take with F12 during a feedback recording.
+
+### JavaScript and React
+1. Download ${server}/download/condensate-js.tgz to vendor/condensate-js.tgz in the game's repo, run npm install ./vendor/condensate-js.tgz, and commit the file. Read node_modules/condensate-multiplayer/README.md for the full API.
+2. Put <CondensateProvider gameId="${slug}"> (from condensate-multiplayer/react) around the game. useCondensate() has the lobby, its members, createLobby, joinLobby, broadcast and send; useMessage() receives messages. Without React, use the Condensate class from condensate-multiplayer.
+3. Add the plugin from condensate-multiplayer/vite to vite.config, so the game finds Condensate during development.
+4. Condensate launches programs, not web pages, so the build has to be a desktop app. In Electron, call setupCondensate() from condensate-multiplayer/electron in the main process; for Tauri, see the README.
+Member 1 is the host. Have players send their actions to the host, which updates the game and broadcasts the result.
+Optional, for playtest feedback: the provider's feedbackContext function works like Condensate.feedback_context above.
 
 ## Playtest feedback
 When we playtest, the lobby host can record feedback: everyone's voice chat, transcribed per player, plus screenshots players take with F12 at moments they want to point out.

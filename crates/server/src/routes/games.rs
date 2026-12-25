@@ -12,6 +12,8 @@ use crate::db::{is_unique_violation, now};
 use crate::error::{bad_request, forbidden, not_found, ApiError, ApiResult};
 use crate::state::AppState;
 
+use super::accounts::USER_COLS;
+
 /// SQL condition: the game `g` has at least one published version.
 pub const HAS_VERSION: &str = "EXISTS (SELECT 1 FROM versions v0 WHERE v0.game_id = g.id)";
 
@@ -21,9 +23,13 @@ pub enum Bind {
     Text(String),
 }
 
+/// SQL condition: user ?1 works on the game `g`, as its owner or a collaborator.
+pub const WORKS_ON: &str =
+    "(g.owner_id = ?1 OR EXISTS (SELECT 1 FROM game_collaborators gc WHERE gc.game_id = g.id AND gc.user_id = ?1))";
+
 #[derive(FromRow)]
 struct SummaryRow {
-    owner_id: i64,
+    works_on: bool,
     slug: String,
     title: String,
     summary: String,
@@ -63,7 +69,8 @@ impl SummaryRow {
     }
 }
 
-const SUMMARY_SELECT: &str = "SELECT g.owner_id, g.slug, g.title, g.summary, g.visibility, g.updated_at, g.cover_image, g.banner_image,
+const SUMMARY_SELECT: &str = "SELECT (g.owner_id = ?1 OR EXISTS (SELECT 1 FROM game_collaborators gc
+         WHERE gc.game_id = g.id AND gc.user_id = ?1)) AS works_on, g.slug, g.title, g.summary, g.visibility, g.updated_at, g.cover_image, g.banner_image,
        u.username AS owner,
        (SELECT v.version FROM versions v WHERE v.game_id = g.id ORDER BY v.id DESC LIMIT 1) AS latest_version,
        (SELECT group_concat(DISTINCT b.platform) FROM builds b JOIN versions v ON v.id = b.version_id
@@ -88,27 +95,49 @@ pub async fn summaries_where(db: &SqlitePool, user_id: i64, clause: &str, binds:
     Ok(summary_rows(db, user_id, clause, binds).await?.into_iter().map(SummaryRow::into_summary).collect())
 }
 
+/// A game and what the caller is to it.
 #[derive(FromRow)]
 pub struct GameRow {
     pub id: i64,
+    pub slug: String,
+    pub title: String,
     pub owner_id: i64,
     pub visibility: String,
+    /// The caller is its owner or a collaborator.
+    pub works_on: bool,
 }
 
-pub fn visible_to(owner_id: i64, visibility: &str, user: &AuthUser) -> bool {
-    visibility != "private" || owner_id == user.id || user.is_admin
+impl GameRow {
+    /// Private games look missing to everyone but the people who work on them (and admins).
+    pub fn visible_to(&self, is_admin: bool) -> bool {
+        visible(&self.visibility, self.works_on, is_admin)
+    }
+
+    /// Publishing, editing and reading feedback: for the owner and collaborators.
+    fn require_work(&self, user: &AuthUser, message: &str) -> ApiResult<()> {
+        if self.works_on && user.in_scope(self.id) {
+            Ok(())
+        } else {
+            Err(forbidden(message))
+        }
+    }
+}
+
+fn visible(visibility: &str, works_on: bool, is_admin: bool) -> bool {
+    visibility != "private" || works_on || is_admin
+}
+
+/// Look a game up for a user, whether or not they may see it.
+pub async fn find_game(db: &SqlitePool, slug: &str, user_id: i64) -> sqlx::Result<Option<GameRow>> {
+    sqlx::query_as(&format!("SELECT g.id, g.slug, g.title, g.owner_id, g.visibility, {WORKS_ON} AS works_on FROM games g WHERE g.slug = ?2"))
+        .bind(user_id)
+        .bind(slug)
+        .fetch_optional(db)
+        .await
 }
 
 async fn load_game(db: &SqlitePool, slug: &str, user: &AuthUser) -> ApiResult<GameRow> {
-    let game: GameRow = sqlx::query_as("SELECT id, owner_id, visibility FROM games WHERE slug = ?")
-        .bind(slug)
-        .fetch_optional(db)
-        .await?
-        .ok_or_else(|| not_found(format!("no game called {slug}")))?;
-    if !visible_to(game.owner_id, &game.visibility, user) {
-        return Err(not_found(format!("no game called {slug}")));
-    }
-    Ok(game)
+    find_game(db, slug, user.id).await?.filter(|g| g.visible_to(user.is_admin)).ok_or_else(|| not_found(format!("no game called {slug}")))
 }
 
 async fn game_detail(db: &SqlitePool, user: &AuthUser, slug: &str) -> ApiResult<GameDetail> {
@@ -117,7 +146,7 @@ async fn game_detail(db: &SqlitePool, user: &AuthUser, slug: &str) -> ApiResult<
         .into_iter()
         .next()
         .ok_or_else(|| not_found(format!("no game called {slug}")))?;
-    if !visible_to(row.owner_id, &row.visibility, user) {
+    if !visible(&row.visibility, row.works_on, user.is_admin) {
         return Err(not_found(format!("no game called {slug}")));
     }
     let (description, screenshots): (String, String) = sqlx::query_as("SELECT description, screenshots FROM games WHERE slug = ?")
@@ -228,8 +257,8 @@ pub async fn search(
 ) -> ApiResult<Json<Vec<GameSummary>>> {
     let pattern = format!("%{}%", escape_like(p.q.as_deref().unwrap_or("").trim()));
     let clause = format!(
-        "(g.visibility = 'public' OR g.owner_id = ?1)
-         AND (g.owner_id = ?1 OR {HAS_VERSION})
+        "(g.visibility = 'public' OR {WORKS_ON})
+         AND ({WORKS_ON} OR {HAS_VERSION})
          AND (g.title LIKE ?2 ESCAPE '\\' OR g.slug LIKE ?2 ESCAPE '\\' OR g.summary LIKE ?2 ESCAPE '\\')
          ORDER BY g.updated_at DESC LIMIT ?3 OFFSET ?4"
     );
@@ -309,9 +338,7 @@ pub async fn update(
     Json(req): Json<UpdateGameRequest>,
 ) -> ApiResult<Json<GameDetail>> {
     let game = load_game(&st.db, &slug, &user).await?;
-    if !user.can_publish(game.id, game.owner_id) {
-        return Err(forbidden("only the game's owner can edit it"));
-    }
+    game.require_work(&user, "only the game's owner and collaborators can edit it")?;
     if let Some(v) = &req.title {
         check_len("title", v.trim(), 1, 80)?;
     }
@@ -379,9 +406,7 @@ pub async fn publish(
     Json(req): Json<PublishRequest>,
 ) -> ApiResult<Json<PublishResponse>> {
     let game = load_game(&st.db, &slug, &user).await?;
-    if !user.can_publish(game.id, game.owner_id) {
-        return Err(forbidden("you can't publish this game"));
-    }
+    game.require_work(&user, "you can't publish this game")?;
     let changelog = req.changelog.trim();
     check_len("changelog", changelog, 1, 10_000)?;
     if req.builds.is_empty() {
@@ -526,9 +551,11 @@ pub async fn library(
     let games = summaries_where(
         &st.db,
         user.id,
-        "EXISTS (SELECT 1 FROM library l2 WHERE l2.game_id = g.id AND l2.user_id = ?1)
-         AND (g.visibility != 'private' OR g.owner_id = ?1)
-         ORDER BY g.title COLLATE NOCASE",
+        &format!(
+            "EXISTS (SELECT 1 FROM library l2 WHERE l2.game_id = g.id AND l2.user_id = ?1)
+             AND (g.visibility != 'private' OR {WORKS_ON})
+             ORDER BY g.title COLLATE NOCASE"
+        ),
         vec![],
     )
     .await?;
@@ -596,9 +623,9 @@ pub async fn library_remove(
     Ok(Json(OkResponse { ok: true }))
 }
 
-/// All games you own, including unreleased and private ones.
+/// All games you own or collaborate on, including unreleased and private ones.
 pub async fn my_games(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<Vec<GameSummary>>> {
-    Ok(Json(summaries_where(&st.db, user.id, "g.owner_id = ?1 ORDER BY g.updated_at DESC", vec![]).await?))
+    Ok(Json(summaries_where(&st.db, user.id, &format!("{WORKS_ON} ORDER BY g.updated_at DESC"), vec![]).await?))
 }
 
 pub async fn delete_version(
@@ -607,14 +634,92 @@ pub async fn delete_version(
     Path((slug, version)): Path<(String, String)>,
 ) -> ApiResult<Json<OkResponse>> {
     let game = load_game(&st.db, &slug, &user).await?;
-    if !user.can_publish(game.id, game.owner_id) {
-        return Err(forbidden("only the game's owner can delete versions"));
-    }
+    game.require_work(&user, "only the game's owner and collaborators can delete versions")?;
     let res = sqlx::query("DELETE FROM versions WHERE game_id = ? AND version = ?").bind(game.id).bind(&version).execute(&st.db).await?;
     if res.rows_affected() == 0 {
         return Err(not_found(format!("{slug} has no version {version}")));
     }
     tracing::info!(game = %slug, %version, by = %user.username, "deleted version");
+    Ok(Json(OkResponse { ok: true }))
+}
+
+// ---- collaborators --------------------------------------------------------------------------
+
+async fn collaborator_list(db: &SqlitePool, game: &GameRow, user: &AuthUser) -> ApiResult<Collaborators> {
+    let owner: super::accounts::UserRow = sqlx::query_as(&format!("SELECT {USER_COLS} FROM users WHERE id = ?")).bind(game.owner_id).fetch_one(db).await?;
+    let rows: Vec<super::accounts::UserRow> = sqlx::query_as(&format!(
+        "SELECT {USER_COLS} FROM users WHERE id IN (SELECT user_id FROM game_collaborators WHERE game_id = ?)
+         ORDER BY display_name COLLATE NOCASE"
+    ))
+    .bind(game.id)
+    .fetch_all(db)
+    .await?;
+    Ok(Collaborators {
+        owner: owner.into(),
+        collaborators: rows.into_iter().map(Into::into).collect(),
+        can_manage: game.owner_id == user.id,
+    })
+}
+
+/// `GET /games/{slug}/collaborators`: who works on the game, for the people who do.
+pub async fn collaborators(State(st): State<AppState>, user: AuthUser, Path(slug): Path<String>) -> ApiResult<Json<Collaborators>> {
+    let game = load_game(&st.db, &slug, &user).await?;
+    game.require_work(&user, "only the game's owner and collaborators can see who works on it")?;
+    Ok(Json(collaborator_list(&st.db, &game, &user).await?))
+}
+
+async fn user_id(db: &SqlitePool, username: &str) -> ApiResult<i64> {
+    sqlx::query_scalar("SELECT id FROM users WHERE username = ?")
+        .bind(username)
+        .fetch_optional(db)
+        .await?
+        .ok_or_else(|| not_found(format!("no user called {username}")))
+}
+
+/// `PUT /games/{slug}/collaborators/{username}` (owner only).
+pub async fn add_collaborator(
+    State(st): State<AppState>,
+    user: AuthUser,
+    Path((slug, username)): Path<(String, String)>,
+) -> ApiResult<Json<Collaborators>> {
+    user.require_session()?;
+    let game = load_game(&st.db, &slug, &user).await?;
+    if game.owner_id != user.id {
+        return Err(forbidden("only the game's owner can add collaborators"));
+    }
+    let target = user_id(&st.db, &username).await?;
+    if target == game.owner_id {
+        return Err(bad_request("you already own this game"));
+    }
+    sqlx::query("INSERT OR IGNORE INTO game_collaborators (game_id, user_id, added_at) VALUES (?, ?, ?)")
+        .bind(game.id)
+        .bind(target)
+        .bind(now())
+        .execute(&st.db)
+        .await?;
+    tracing::info!(game = %slug, collaborator = %username, by = %user.username, "added collaborator");
+    Ok(Json(collaborator_list(&st.db, &game, &user).await?))
+}
+
+/// `DELETE /games/{slug}/collaborators/{username}`: the owner removes someone, or a collaborator
+/// leaves. Their publish tokens for the game stop working too, because access is checked on
+/// every request.
+pub async fn remove_collaborator(
+    State(st): State<AppState>,
+    user: AuthUser,
+    Path((slug, username)): Path<(String, String)>,
+) -> ApiResult<Json<OkResponse>> {
+    user.require_session()?;
+    let game = load_game(&st.db, &slug, &user).await?;
+    let target = user_id(&st.db, &username).await?;
+    if game.owner_id != user.id && target != user.id {
+        return Err(forbidden("only the game's owner can remove collaborators"));
+    }
+    let res = sqlx::query("DELETE FROM game_collaborators WHERE game_id = ? AND user_id = ?").bind(game.id).bind(target).execute(&st.db).await?;
+    if res.rows_affected() == 0 {
+        return Err(not_found(format!("{username} isn't a collaborator on {slug}")));
+    }
+    tracing::info!(game = %slug, collaborator = %username, by = %user.username, "removed collaborator");
     Ok(Json(OkResponse { ok: true }))
 }
 

@@ -1,9 +1,9 @@
 //! The multiplayer API for games on this PC (protocol: `condensate_core::play`).
 //!
 //! Games connect to a WebSocket on 127.0.0.1. Each connection is logged in as the current user
-//! and forwarded to the server's `/api/v1/play` socket, so games never see the login token. This
-//! is also where faster routes (direct between players, a UDP relay) will plug in later, without
-//! games changing.
+//! and forwarded to the server's `/api/v1/play` socket, so games never see the login token.
+//! Packets for players on the same LAN skip the server and go straight to their app instead (crate
+//! `condensate-lan`); games can't tell the difference.
 //!
 //! A game proves it may connect with a token: the one Condensate passed when it launched the
 //! game, or the "dev" token in `game-api.json` (for games run from an editor or the CLI).
@@ -26,6 +26,7 @@ use std::time::Duration;
 
 use condensate_core::api::PresenceGame;
 use condensate_core::play::{LobbyInfo, PlayEvent, PlayUser, GAME_API_FILE, MODE_SCREENSHOT, MODE_VOICE, PACKET_HEADER};
+use condensate_lan::{LanNode, Output, Router};
 use futures::{SinkExt, StreamExt};
 use rand::distributions::Alphanumeric;
 use rand::Rng;
@@ -33,7 +34,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, OnceCell};
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
@@ -55,6 +56,8 @@ pub struct GameApi {
     next_id: AtomicU64,
     pub voice_settings: Arc<Mutex<VoiceSettings>>,
     voice: Mutex<VoiceLink>,
+    /// The endpoint for players on the same LAN, opened when first needed (None: it couldn't be).
+    lan: OnceCell<Option<Arc<LanNode>>>,
     /// Game titles by id, from the library, for naming games launched without the addon.
     titles: Mutex<HashMap<String, String>>,
     app: AppHandle,
@@ -82,6 +85,8 @@ struct GameConn {
     lobby: Option<(LobbyInfo, u32)>,
     /// The voice room recording this game, as last told to the game.
     room_feedback: Option<String>,
+    /// Lobby members reached directly over the LAN.
+    linked: Vec<u32>,
 }
 
 /// Which connection carries voice, and the audio running for it.
@@ -131,6 +136,8 @@ pub struct VoiceMember {
     pub voice: bool,
     pub recorded: bool,
     pub speaking: bool,
+    /// Reached directly over the LAN rather than through the server.
+    pub lan: bool,
 }
 
 fn random_token() -> String {
@@ -241,6 +248,7 @@ impl GameApi {
             you: None,
             lobby: None,
             room_feedback: None,
+            linked: vec![],
         });
         let (ready_tx, ready_rx) = oneshot::channel();
         tauri::async_runtime::spawn(run_room(self.clone(), id, server, for_server, ready_tx));
@@ -378,6 +386,7 @@ impl GameApi {
                             voice: m.voice,
                             recorded: m.recorded,
                             speaking: if m.id == you { talking && link.session.is_some() } else { speaking.contains(&m.id) },
+                            lan: conn.is_some_and(|c| c.linked.contains(&m.id)),
                         })
                         .collect()
                 })
@@ -408,14 +417,34 @@ impl GameApi {
         let _ = self.app.emit("voice-state", &state);
     }
 
+    /// A router for a new play connection.
+    async fn router(&self) -> Router {
+        let node = self.lan.get_or_init(|| async {
+            // For checking whether the LAN is to blame for a problem.
+            if std::env::var("CONDENSATE_LAN").is_ok_and(|v| v == "off") {
+                return None;
+            }
+            LanNode::start().inspect_err(|e| eprintln!("LAN play is off: {e:#}")).ok()
+        });
+        Router::new(node.await.clone())
+    }
+
+    /// Note which members a connection reaches over the LAN, for the UI.
+    fn set_linked(&self, id: u64, linked: Vec<u32>) {
+        self.with_conn(id, |c| c.linked = linked);
+    }
+
     fn with_conn<R>(&self, id: u64, f: impl FnOnce(&mut GameConn) -> R) -> Option<R> {
         self.conns.lock().unwrap().iter_mut().find(|c| c.id == id).map(f)
     }
 
-    /// Follow lobby changes in a message from the server. Returns false for replies to the app's
-    /// own requests, which the game shouldn't see.
-    fn observe(&self, id: u64, text: &str) -> bool {
+    /// Follow lobby changes in a message from the server. Returns false for the app's own
+    /// business (LAN links, replies to its requests), which the game shouldn't see.
+    fn observe(&self, id: u64, router: &mut Router, text: &str) -> bool {
         let Ok(event) = serde_json::from_str::<PlayEvent>(text) else { return true };
+        if router.on_event(&event) {
+            return false;
+        }
         if let PlayEvent::MemberLeft { member } = &event {
             let link = self.voice.lock().unwrap();
             if let (true, Some(session)) = (link.conn == Some(id), &link.session) {
@@ -427,7 +456,7 @@ impl GameApi {
         let pass = self
             .with_conn(id, |c| {
                 match event {
-                    PlayEvent::Welcome { you, game } => {
+                    PlayEvent::Welcome { you, game, .. } => {
                         c.you = Some(you);
                         c.game = game;
                     }
@@ -502,8 +531,9 @@ impl GameApi {
     }
 
     /// A message from the game, before it goes to the server.
-    fn observe_game(&self, id: u64, text: &str) {
+    fn observe_game(&self, id: u64, router: &mut Router, text: &str) {
         if text.contains(r#""leave_lobby""#) && serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| v["op"] == "leave_lobby") {
+            router.leave();
             self.with_conn(id, |c| c.lobby = None);
             self.update_voice();
             self.emit_state(false);
@@ -569,6 +599,7 @@ pub fn start(app: &AppHandle, config_dir: &Path, voice_settings: VoiceSettings) 
         next_id: AtomicU64::new(1),
         voice_settings: Arc::new(Mutex::new(voice_settings)),
         voice: Mutex::new(VoiceLink::default()),
+        lan: OnceCell::new(),
         titles: Mutex::new(HashMap::new()),
         app: app.clone(),
     });
@@ -673,21 +704,25 @@ async fn serve(app: AppHandle, api: Arc<GameApi>, stream: TcpStream) {
     let id = api.next_id.fetch_add(1, Ordering::Relaxed);
     let (to_game, mut for_game) = unbounded_channel::<Message>();
     let (to_server, mut for_server) = unbounded_channel::<Message>();
-    api.conns.lock().unwrap().push(GameConn { id, slug, room: false, to_game, to_server, game: None, you: None, lobby: None, room_feedback: None });
+    api.conns.lock().unwrap().push(GameConn { id, slug, room: false, to_game, to_server, game: None, you: None, lobby: None, room_feedback: None, linked: vec![] });
 
     let (mut game_tx, mut game_rx) = game.split();
     let (mut server_tx, mut server_rx) = server.split();
     let mut ping = tokio::time::interval(Duration::from_secs(30));
-    loop {
+    let mut router = api.router().await;
+    'conn: loop {
+        // Commands and packets the router made while handling the last message.
+        for out in router.take() {
+            if !perform(&api, id, out, &mut server_tx, Some(&mut game_tx)).await { break 'conn; }
+        }
         tokio::select! {
-            msg = game_rx.next() => match msg {
+            msg = game_rx.next(), if !router.congested() => match msg {
                 Some(Ok(Message::Binary(frame))) if frame.len() >= PACKET_HEADER && frame[5] == MODE_SCREENSHOT => api.screenshot(id, &frame),
                 Some(Ok(Message::Binary(frame))) if frame.len() >= PACKET_HEADER && frame[5] == MODE_VOICE => {} // only the app sends voice
-                Some(Ok(msg @ (Message::Text(_) | Message::Binary(_)))) => {
-                    if let Message::Text(t) = &msg {
-                        api.observe_game(id, t.as_str());
-                    }
-                    if server_tx.send(msg).await.is_err() { break; }
+                Some(Ok(Message::Binary(frame))) => router.on_send(frame),
+                Some(Ok(Message::Text(t))) => {
+                    api.observe_game(id, &mut router, t.as_str());
+                    if server_tx.send(Message::Text(t)).await.is_err() { break; }
                 }
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 Some(Ok(_)) => {}
@@ -696,7 +731,8 @@ async fn serve(app: AppHandle, api: Arc<GameApi>, stream: TcpStream) {
                 Some(Ok(Message::Binary(frame))) if frame.len() > PACKET_HEADER && frame[5] == MODE_VOICE => api.voice_in(id, &frame),
                 Some(Ok(msg @ (Message::Text(_) | Message::Binary(_)))) => {
                     let (welcome, pass) = match &msg {
-                        Message::Text(t) => (t.as_str().starts_with(r#"{"op":"welcome""#), api.observe(id, t.as_str())),
+                        Message::Text(t) => (t.as_str().starts_with(r#"{"op":"welcome""#), api.observe(id, &mut router, t.as_str())),
+                        Message::Binary(frame) => (false, router.on_relayed(frame)),
                         _ => (false, true),
                     };
                     if pass && game_tx.send(msg).await.is_err() { break; }
@@ -715,8 +751,15 @@ async fn serve(app: AppHandle, api: Arc<GameApi>, stream: TcpStream) {
             Some(msg) = for_game.recv() => {
                 if game_tx.send(msg).await.is_err() { break; }
             }
-            Some(msg) = for_server.recv() => {
-                if server_tx.send(msg).await.is_err() { break; }
+            Some(msg) = for_server.recv() => match msg {
+                Message::Binary(frame) => router.on_send(frame), // voice
+                msg => if server_tx.send(msg).await.is_err() { break; },
+            },
+            outs = router.next() => {
+                for out in outs {
+                    if !perform(&api, id, out, &mut server_tx, Some(&mut game_tx)).await { break 'conn; }
+                }
+                api.set_linked(id, router.linked());
             }
             _ = ping.tick() => {
                 if server_tx.send(Message::Text(r#"{"op":"ping"}"#.into())).await.is_err() { break; }
@@ -731,6 +774,30 @@ async fn serve(app: AppHandle, api: Arc<GameApi>, stream: TcpStream) {
     let _ = server_tx.close().await;
 }
 
+type Sink<S> = futures::stream::SplitSink<S, Message>;
+
+/// Do what the router asked. Returns false when a connection is gone.
+async fn perform(
+    api: &GameApi,
+    id: u64,
+    out: Output,
+    server: &mut Sink<crate::route::ServerSocket>,
+    game: Option<&mut Sink<tokio_tungstenite::WebSocketStream<TcpStream>>>,
+) -> bool {
+    match out {
+        Output::Voice(frame) => {
+            api.voice_in(id, &frame);
+            true
+        }
+        Output::Game(frame) => match game {
+            Some(game) => game.send(Message::Binary(frame)).await.is_ok(),
+            None => true,
+        },
+        Output::Command(text) => server.send(Message::Text(text.into())).await.is_ok(),
+        Output::Relay(frame) => server.send(Message::Binary(frame)).await.is_ok(),
+    }
+}
+
 /// The voice room connection: like a game's, with the app on the game's end. `ready` gets the
 /// result of creating or joining the room.
 async fn run_room(
@@ -743,7 +810,11 @@ async fn run_room(
     let mut ready = Some(ready);
     let (mut server_tx, mut server_rx) = server.split();
     let mut ping = tokio::time::interval(Duration::from_secs(30));
-    loop {
+    let mut router = api.router().await;
+    'conn: loop {
+        for out in router.take() {
+            if !perform(&api, id, out, &mut server_tx, None).await { break 'conn; }
+        }
         tokio::select! {
             msg = server_rx.next() => match msg {
                 Some(Ok(Message::Binary(frame))) if frame.len() > PACKET_HEADER && frame[5] == MODE_VOICE => api.voice_in(id, &frame),
@@ -759,13 +830,13 @@ async fn run_room(
                             }
                         }
                         Ok(PlayEvent::LobbyClosed { reason }) => {
-                            api.observe(id, t.as_str());
+                            api.observe(id, &mut router, t.as_str());
                             let _ = api.app.emit("room-closed", reason);
                             break;
                         }
                         _ => {}
                     }
-                    api.observe(id, t.as_str());
+                    api.observe(id, &mut router, t.as_str());
                 }
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
                     if ready.is_none() && api.with_conn(id, |c| c.lobby.is_some()).unwrap_or(false) {
@@ -775,9 +846,18 @@ async fn run_room(
                 }
                 Some(Ok(_)) => {}
             },
-            Some(msg) = for_server.recv() => {
-                let close = matches!(msg, Message::Close(_));
-                if server_tx.send(msg).await.is_err() || close { break; }
+            Some(msg) = for_server.recv() => match msg {
+                Message::Binary(frame) => router.on_send(frame), // voice
+                msg => {
+                    let close = matches!(msg, Message::Close(_));
+                    if server_tx.send(msg).await.is_err() || close { break; }
+                }
+            },
+            outs = router.next() => {
+                for out in outs {
+                    if !perform(&api, id, out, &mut server_tx, None).await { break 'conn; }
+                }
+                api.set_linked(id, router.linked());
             }
             _ = ping.tick() => {
                 if server_tx.send(Message::Text(r#"{"op":"ping"}"#.into())).await.is_err() { break; }

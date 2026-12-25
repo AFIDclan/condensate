@@ -1,5 +1,5 @@
 //! Git hosting: each game can have a private source repository at `/git/<game id>.git`, for its
-//! owner. Clone, fetch and push are git's "smart HTTP" protocol, handled by `git http-backend`
+//! owner and collaborators. Clone, fetch and push are git's "smart HTTP" protocol, handled by `git http-backend`
 //! once the caller is authorized here. Large files (Git LFS) are handled by this module.
 //!
 //! Git sends HTTP Basic credentials: the password is either the account's password or a login
@@ -37,6 +37,7 @@ use tower_http::services::ServeFile;
 
 use crate::auth::{self, AuthUser, TokenKind};
 use crate::error::ApiError;
+use crate::routes::games::find_game;
 use crate::state::AppState;
 
 const LFS_TYPE: &str = "application/vnd.git-lfs+json";
@@ -190,7 +191,8 @@ struct Source {
     username: String,
 }
 
-/// Only a game's owner can read or change its source, whatever the game's visibility.
+/// Only a game's owner and collaborators can read or change its source, whatever the game's
+/// visibility.
 async fn authorize(st: &AppState, headers: &HeaderMap, repo: &str) -> Result<Source, Reject> {
     let who = caller(st, headers).await?;
     let wanted = repo.strip_suffix(".git").unwrap_or(repo);
@@ -200,18 +202,15 @@ async fn authorize(st: &AppState, headers: &HeaderMap, repo: &str) -> Result<Sou
             format!("no game called {wanted}; create it in Condensate Studio first, or run: condensate game create {wanted}"),
         )
     };
-    let row: Option<(String, i64, String)> =
-        sqlx::query_as("SELECT slug, owner_id, visibility FROM games WHERE slug = ?").bind(wanted).fetch_optional(&st.db).await?;
-    let (slug, owner, visibility) = row.ok_or_else(missing)?;
-    if owner != who.id {
-        // Private games look missing to everyone but their owner (and admins).
-        return Err(if visibility == "private" && !who.is_admin {
-            missing()
+    let game = find_game(&st.db, wanted, who.id).await?.ok_or_else(missing)?;
+    if !game.works_on {
+        return Err(if game.visible_to(who.is_admin) {
+            Reject::new(StatusCode::FORBIDDEN, format!("only the owner of {} and its collaborators can use its source", game.slug))
         } else {
-            Reject::new(StatusCode::FORBIDDEN, format!("only the owner of {slug} can use its source"))
+            missing()
         });
     }
-    Ok(Source { slug, username: who.username })
+    Ok(Source { slug: game.slug, username: who.username })
 }
 
 // ---- repositories ---------------------------------------------------------------------------
@@ -240,7 +239,7 @@ async fn run(mut cmd: Command) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// The game's repository, created the first time its owner uses it.
+/// The game's repository, created the first time someone uses it.
 async fn ensure_repo(st: &AppState, repos: &FsPath, slug: &str) -> anyhow::Result<PathBuf> {
     let path = repos.join(format!("{slug}.git"));
     if tokio::fs::try_exists(path.join("HEAD")).await? {
